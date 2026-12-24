@@ -2,16 +2,16 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { MapContainer, Marker, Polyline, TileLayer } from "react-leaflet";
 import L from "leaflet";
 import { ArrowRight, Bell, BellOff, Check, CheckCheck, CircleDollarSign, MapPin, Navigation, Power, Trash2 } from "lucide-react";
-import VehicleDocuments, { type DriverDocuments } from "@/components/VehicleDocuments";
+import VehicleDocuments, { documentSlots, type DriverDocuments } from "@/components/VehicleDocuments";
 import "leaflet/dist/leaflet.css";
 
 type Point = { lat: number; lng: number; label: string };
 type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; tripType: "oneway" | "roundtrip"; createdAt: string };
 type AppData = { fares?: { baseFare: number; perKm: number; minFare: number; roundTripMult: number }; rides?: Ride[]; driver?: DriverData };
-type DriverData = { online: boolean; alerts: boolean; approval: "review" | "approved" | "rejected"; docs: string[]; documents?: DriverDocuments; balance: number; completed: number; activeRideId: string | null; stage: "pickup" | "dropoff" | "done"; offer: number; driverConfirmed: boolean; riderConfirmed: boolean };
+type DriverData = { online: boolean; alerts: boolean; approval: "review" | "approved" | "rejected"; docs: string[]; documents?: DriverDocuments; submittedForReview?: boolean; submittedAt?: string; balance: number; completed: number; activeRideId: string | null; stage: "pickup" | "dropoff" | "done"; offer: number; driverConfirmed: boolean; riderConfirmed: boolean };
 const KEY = "207ma_app_v1";
 const center: [number, number] = [35.7595, -5.834];
-const defaultDriver: DriverData = { online: false, alerts: true, approval: "review", docs: [], balance: 0, completed: 0, activeRideId: null, stage: "pickup", offer: 0, driverConfirmed: false, riderConfirmed: false };
+const defaultDriver: DriverData = { online: false, alerts: true, approval: "review", docs: [], documents: {}, submittedForReview: false, submittedAt: undefined, balance: 0, completed: 0, activeRideId: null, stage: "pickup", offer: 0, driverConfirmed: false, riderConfirmed: false };
 const pin = (color: string, label: string) => L.divIcon({ className: "", html: `<div style="width:34px;height:34px;border:3px solid #F5F2EB;border-radius:50% 50% 50% 8px;background:${color};color:white;display:grid;place-items:center;font:bold 12px Arial;transform:rotate(-45deg);box-shadow:0 3px 10px #1115"><span style="transform:rotate(45deg)">${label}</span></div>`, iconSize: [34, 42], iconAnchor: [17, 40] });
 const pickupPin = pin("#B8860B", "P");
 const dropPin = pin("#111111", "D");
@@ -24,7 +24,7 @@ const Driver = () => {
   const audioRef = useRef<AudioContext | null>(null);
   const notifiedRide = useRef<string | null>(null);
   const rides = data.rides ?? [];
-  const documentsApproved = ["cinFront", "cinBack", "license", "registration", "insurance", "driverPhoto", "vehiclePhoto"].every((key) => driver.documents?.[key as keyof DriverDocuments]?.status === "approved");
+  const documentsApproved = documentSlots.every((slot) => driver.documents?.[slot.key]?.status === "approved");
   const activeRide = rides.find((ride) => ride.id === driver.activeRideId) ?? null;
   const incomingRide = driver.online && driver.approval === "approved" && documentsApproved ? rides.find((ride) => ride.id !== driver.activeRideId && !driver.completed) ?? null : null;
 
@@ -52,7 +52,24 @@ const Driver = () => {
     if (!driver.online && (!documentsApproved || driver.approval !== "approved")) { setToast("خاص الوثائق السبعة تكون كاملة ومقبولة من الإدارة قبل الاتصال"); return; }
     updateDriver({ online: !driver.online });
   };
-  const updateDocuments = (documents: DriverDocuments) => updateDriver({ documents, approval: "review", online: false });
+  const updateDocuments = (documents: DriverDocuments) => updateDriver({ documents, approval: "review", online: false, submittedForReview: false, submittedAt: undefined });
+  const submitDocuments = () => {
+    if (!documentSlots.every((slot) => Boolean(driver.documents?.[slot.key]?.image))) return;
+    const submittedAt = new Date().toISOString();
+    updateDriver({ submittedForReview: true, submittedAt, approval: "review", online: false });
+    setToast("تم إرسال جميع الوثائق للإدارة — في انتظار الموافقة ✅");
+    try {
+      const audio = new AudioContext();
+      const oscillator = audio.createOscillator();
+      const gain = audio.createGain();
+      oscillator.frequency.value = 660;
+      gain.gain.value = 0.06;
+      oscillator.connect(gain);
+      gain.connect(audio.destination);
+      oscillator.start();
+      window.setTimeout(() => { oscillator.stop(); void audio.close(); }, 180);
+    } catch { /* Audio may be unavailable on this device. */ }
+  };
   const journeyPoints = useMemo(() => activeRide ? (driver.stage === "pickup" ? [center, [activeRide.pickup.lat, activeRide.pickup.lng] as [number, number]] : [[activeRide.pickup.lat, activeRide.pickup.lng] as [number, number], [activeRide.dropoff.lat, activeRide.dropoff.lng] as [number, number]]) : [], [activeRide, driver.stage]);
   const startIncomingRide = () => { if (!incomingRide) return; updateDriver({ activeRideId: incomingRide.id, stage: "pickup", offer: incomingRide.fare, driverConfirmed: false, riderConfirmed: false }); setToast("تقبلات الرحلة — الطريق لنقطة الانطلاق"); };
   const continueRide = () => { if (driver.stage === "pickup") { updateDriver({ stage: "dropoff" }); setToast("وصلتي للزبون. تبدّل المسار للوجهة"); } else { if (!activeRide) return; updateDriver({ stage: "done", activeRideId: null, completed: driver.completed + 1, balance: driver.balance + (driver.offer || activeRide.fare) }); setData((current) => ({ ...current, rides: (current.rides ?? []).filter((ride) => ride.id !== activeRide.id) })); setToast("سالِت الرحلة وتزاد الرصيد ديالك"); } };
@@ -71,8 +88,8 @@ const Driver = () => {
       </section>
       <section className="rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm">
         <div className="mb-3 flex items-center justify-between"><div><h1 className="font-black">الوثائق والتحقق</h1><p className="text-[11px] font-bold text-[#746b57]">خاص الإدارة تصادق على كل الوثائق قبل الخدمة</p></div><span className={`rounded-full px-3 py-1.5 text-xs font-black ${driver.approval === "approved" && documentsApproved ? "bg-emerald-100 text-emerald-800" : driver.approval === "rejected" ? "bg-red-100 text-red-800" : "bg-[#B8860B]/15 text-[#775700]"}`}>{adminStatus}</span></div>
-        <VehicleDocuments documents={driver.documents ?? {}} onChange={updateDocuments} mode="driver" />
-        {!documentsApproved && <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900">كمّل الوثائق السبعة، ومن بعد تسنى موافقة الإدارة.</p>}
+        <VehicleDocuments documents={driver.documents ?? {}} onChange={updateDocuments} mode="driver" submittedAt={driver.submittedForReview ? driver.submittedAt : undefined} onSubmit={submitDocuments} />
+        {!documentsApproved && !driver.submittedForReview && <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-900">كمّل الوثائق التسعة، ومن بعد صيفطهم للإدارة باش تراجعهم.</p>}
       </section>
       <section className="flex items-center justify-between rounded-2xl border border-[#d9d2c3] bg-white px-4 py-3 shadow-sm"><div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#B8860B]/10 text-[#926900]">{driver.alerts ? <Bell size={17}/> : <BellOff size={17}/>}</span><div><div className="text-sm font-black">تنبيه الرحلات الجديدة</div><div className="text-[10px] font-bold text-[#746b57]">صوت قصير عند وصول طلب</div></div></div><button aria-label="تبديل التنبيه الصوتي" onClick={() => updateDriver({ alerts: !driver.alerts })} className={`relative h-7 w-12 rounded-full transition ${driver.alerts ? "bg-[#B8860B]" : "bg-[#c8c2b6]"}`}><span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${driver.alerts ? "left-1" : "left-6"}`}/></button></section>
       {driver.online && driver.approval !== "approved" && <div className="rounded-xl border border-amber-600/40 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">الحساب خاصو الموافقة باش يبان ليك طلبات الرحلات.</div>}
