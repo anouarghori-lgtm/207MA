@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import VehicleDocuments, { documentSlots, type DriverDocuments } from "@/components/VehicleDocuments";
-import { BadgeCheck, CircleDollarSign, ClipboardList, LayoutDashboard, Navigation, ShieldCheck, TrendingUp, UserRoundCheck } from "lucide-react";
+import { BadgeCheck, CircleDollarSign, ClipboardList, Eye, LayoutDashboard, Navigation, ShieldCheck, TrendingUp, UserRoundCheck, Trash2 } from "lucide-react";
 
 type Point = { lat: number; lng: number; label: string };
 type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; tripType: "oneway" | "roundtrip"; createdAt: string; status?: string };
-type DriverData = { online?: boolean; alerts?: boolean; approval?: "review" | "approved" | "rejected"; docs?: string[]; documents?: DriverDocuments; submittedForReview?: boolean; submittedAt?: string; balance?: number; completed?: number; activeRideId?: string | null; [key: string]: unknown };
+type DriverData = { online?: boolean; alerts?: boolean; approval?: "review" | "approved" | "rejected"; docs?: string[]; documents?: DriverDocuments; submittedForReview?: boolean; submittedAt?: string; fullName?: string; phone?: string; suspended?: boolean; reviewConfirmedAt?: string; balance?: number; completed?: number; activeRideId?: string | null; [key: string]: unknown };
 type FareConfig = { baseFare: number; perKm: number; minFare: number; roundTripMult: number };
 type AppData = { fares?: FareConfig; rides?: Ride[]; driver?: DriverData; [key: string]: unknown };
 const KEY = "207ma_app_v1";
@@ -17,6 +17,7 @@ const statusStyle = (status?: string) => status === "approved" ? "bg-emerald-100
 const Admin = () => {
   const [data, setData] = useState<AppData>(readData);
   const [saved, setSaved] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [fareForm, setFareForm] = useState<FareConfig>({ ...DEFAULT_FARES, ...readData().fares });
   const rides = data.rides ?? [];
   const driver = { ...EMPTY.driver, ...data.driver } as DriverData;
@@ -31,10 +32,22 @@ const Admin = () => {
     { label: "مجموع المداخيل", value: `${revenue.toFixed(0)} MAD`, icon: TrendingUp, tone: "text-[#111111]" },
   ], [rides.length, active, pending, completed, revenue]);
   useEffect(() => { localStorage.setItem(KEY, JSON.stringify(data)); }, [data]);
+  const documentsHasDecision = (document: DriverDocuments[keyof DriverDocuments]) => Boolean(document?.image && document.status !== "review");
+  const fileReviewed = Boolean(driver.submittedForReview && documentSlots.every((slot) => documentsHasDecision(driver.documents?.[slot.key])));
   const updateDocuments = (documents: DriverDocuments) => {
     const allApproved = documentSlots.every((slot) => documents[slot.key]?.status === "approved");
     const hasRejection = documentSlots.some((slot) => documents[slot.key]?.status === "rejected");
-    setData((current) => ({ ...current, driver: { ...EMPTY.driver, ...current.driver, documents, approval: allApproved ? "approved" : hasRejection ? "rejected" : "review", online: allApproved ? current.driver?.online ?? false : false } }));
+    setData((current) => ({ ...current, driver: { ...EMPTY.driver, ...current.driver, documents, approval: allApproved ? "approved" : hasRejection ? "rejected" : "review", reviewConfirmedAt: undefined, online: allApproved && !current.driver?.suspended ? current.driver?.online ?? false : false } }));
+  };
+  const confirmFile = () => {
+    if (!fileReviewed) return;
+    setData((current) => ({ ...current, driver: { ...EMPTY.driver, ...current.driver, reviewConfirmedAt: new Date().toISOString(), online: false } }));
+    setReviewOpen(false);
+  };
+  const updateDriver = (changes: Partial<DriverData>) => setData((current) => ({ ...current, driver: { ...EMPTY.driver, ...current.driver, ...changes } }));
+  const deleteDriver = () => {
+    if (!window.confirm("واش متأكد بلي بغيتي تحذف ملف السائق نهائياً من هاد الجهاز؟")) return;
+    setData((current) => { const next = { ...current }; delete next.driver; return next; });
   };
   const deleteRide = (id: string) => setData((current) => ({ ...current, rides: (current.rides ?? []).filter((ride) => ride.id !== id), driver: current.driver?.activeRideId === id ? { ...current.driver, activeRideId: null } : current.driver }));
   const clearCompleted = () => setData((current) => ({ ...current, rides: (current.rides ?? []).filter((ride) => ride.status !== "completed") }));
@@ -49,9 +62,14 @@ const Admin = () => {
       <div className="grid gap-5 lg:grid-cols-[0.9fr_1.1fr]">
         <section className="rounded-2xl border-2 border-[#B8860B] bg-white p-4 shadow-sm"><div className="mb-4 flex items-start justify-between gap-2"><div><h2 className="flex items-center gap-2 font-black"><UserRoundCheck size={18} className="text-[#B8860B]"/>بوابة السائق والوثائق</h2><p className="mt-1 text-[10px] font-bold text-[#746b57]">قرار الموافقة كيتطبق مباشرة على إمكانية الاتصال</p></div><span className={`shrink-0 rounded-full px-3 py-1.5 text-xs font-black ${statusStyle(driver.approval)}`}>{statusText(driver.approval)}</span></div>
           <div className="mb-3 flex items-center justify-between rounded-xl bg-[#F5F2EB] px-3 py-2 text-xs font-bold"><span>حالة الاتصال</span><span className={driver.online ? "text-emerald-700" : "text-[#746b57]"}>{driver.online ? "متصل" : "غير متصل"}</span></div>
+          {driver.fullName && <div className="mb-3 grid grid-cols-2 gap-2 rounded-xl bg-[#F5F2EB] p-3 text-xs"><div><span className="block text-[10px] font-bold text-[#746b57]">الاسم الكامل</span><b>{driver.fullName}</b></div><div><span className="block text-[10px] font-bold text-[#746b57]">رقم الهاتف</span><b dir="ltr" className="inline-block">{driver.phone}</b></div></div>}
           {driver.submittedForReview && <div className="mb-3 rounded-xl border border-[#B8860B]/40 bg-[#B8860B]/10 px-3 py-2 text-xs font-black text-[#775700]">وصلات وثائق السائق للمراجعة</div>}
-          <VehicleDocuments documents={driver.documents ?? {}} onChange={updateDocuments} mode="admin" submittedAt={driver.submittedForReview ? driver.submittedAt : undefined} />
-          {(driver.docs ?? []).length > 0 && <p className="mt-2 text-[10px] font-bold text-[#746b57]">كاينين وثائق قديمة محفوظة كأسماء ملفات فقط؛ عاود رفعها من حساب السائق باش تولي قابلة للمعاينة والمصادقة.</p>}
+          {driver.reviewConfirmedAt && !reviewOpen ? <div className="space-y-3 rounded-xl bg-[#F5F2EB] p-3 text-xs font-bold"><p>تأرشف قرار مراجعة الملف.</p><div className="grid grid-cols-2 gap-2"><button disabled={!documentSlots.every((slot) => driver.documents?.[slot.key]?.status === "approved")} onClick={() => updateDriver({ online: true, suspended: false })} className="rounded-lg bg-emerald-700 px-2 py-2 font-black text-white disabled:opacity-40">الضوء الأخضر / متصل</button><button onClick={() => updateDriver({ online: false, suspended: true })} className="rounded-lg bg-red-700 px-2 py-2 font-black text-white">إيقاف</button><button onClick={() => setReviewOpen(true)} className="inline-flex items-center justify-center gap-1 rounded-lg border border-[#B8860B] bg-white px-2 py-2 font-black text-[#775700]"><Eye size={14}/>معاينة الملف</button><button onClick={deleteDriver} className="inline-flex items-center justify-center gap-1 rounded-lg border border-red-200 bg-white px-2 py-2 font-black text-red-800"><Trash2 size={14}/>حذف</button></div></div> : <>
+            <VehicleDocuments documents={driver.documents ?? {}} onChange={updateDocuments} mode="admin" submittedAt={driver.submittedForReview ? driver.submittedAt : undefined} />
+            {(driver.docs ?? []).length > 0 && <p className="mt-2 text-[10px] font-bold text-[#746b57]">كاينين وثائق قديمة محفوظة كأسماء ملفات فقط؛ عاود رفعها من حساب السائق باش تولي قابلة للمعاينة والمصادقة.</p>}
+            <button disabled={!fileReviewed} onClick={confirmFile} className="mt-4 w-full rounded-xl border-2 border-[#9b7100] bg-[#B8860B] py-3 text-sm font-black text-white disabled:cursor-not-allowed disabled:border-[#b6aa8e] disabled:bg-[#d5cfbf] disabled:text-[#6c665a]">أوكي / اعتماد الملف</button>
+            {!fileReviewed && <p className="mt-2 text-center text-[10px] font-bold text-[#746b57]">راجع كل الوثائق واتخذ قراراً لكل صورة قبل اعتماد الملف.</p>}
+          </>}
         </section>
         <section className="rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm"><div className="mb-4"><h2 className="flex items-center gap-2 font-black"><CircleDollarSign size={18} className="text-[#B8860B]"/>إعدادات التسعيرة</h2><p className="mt-1 text-[10px] font-bold text-[#746b57]">التعديلات كتتسجل فالإعدادات المحلية للرحلات الجديدة</p></div><form onSubmit={saveFares} className="grid grid-cols-1 gap-3 sm:grid-cols-3">{([{ key: "baseFare", label: "السعر الأساسي", step: "1" }, { key: "perKm", label: "السعر لكل كيلومتر", step: "0.1" }, { key: "minFare", label: "أقل تسعيرة", step: "1" }] as const).map((field) => <label key={field.key} className="space-y-1 text-[11px] font-bold text-[#746b57]">{field.label} (MAD)<input type="number" min="0" step={field.step} value={fareForm[field.key]} onChange={(event) => setFareForm((current) => ({ ...current, [field.key]: Number(event.target.value) }))} className="w-full rounded-xl border border-[#d9d2c3] bg-[#F5F2EB] px-3 py-2.5 text-sm font-black text-[#111111] outline-none focus:border-[#B8860B]"/></label>)}<button className="rounded-xl border-2 border-[#9b7100] bg-[#B8860B] px-4 py-2.5 text-sm font-black text-white sm:col-span-3">{saved ? "تسجلات الإعدادات ✓" : "حفظ التسعيرة"}</button></form><div className="mt-3 rounded-xl bg-[#F5F2EB] px-3 py-2 text-[10px] font-bold text-[#746b57]">مضاعف الذهاب والإياب الحالي: {data.fares?.roundTripMult ?? DEFAULT_FARES.roundTripMult}×</div></section>
       </div>
