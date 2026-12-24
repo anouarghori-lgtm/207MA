@@ -1,4 +1,5 @@
-import { Home, LayoutDashboard, UserRound, UserRoundCog } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Home, LayoutDashboard, Menu, UserRound, UserRoundCog, X } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 
 const roles = [
@@ -9,19 +10,42 @@ const roles = [
 
 const RoleNav = () => {
   const { pathname } = useLocation();
+  const [open, setOpen] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
   const isHome = pathname === "/";
 
-  return <header dir="rtl" className="relative z-[800] border-b-2 border-[#B8860B] bg-[#F5F2EB] px-3 py-2 font-sans text-[#111111] shadow-sm">
-    <nav aria-label="تبديل الأدوار" className="mx-auto flex max-w-6xl items-center justify-center gap-2">
-      {roles.map(({ label, path, icon: Icon }) => {
-        const active = pathname === path;
-        return <Link key={path} to={path} aria-current={active ? "page" : undefined} className={`flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-full border px-3 py-2 text-xs font-black transition-colors sm:flex-none sm:min-w-28 ${active ? "border-[#B8860B] bg-[#B8860B] text-white" : "border-[#d9d2c3] bg-white text-[#111111] hover:border-[#B8860B]"}`}>
-          <Icon size={15} strokeWidth={2.7}/><span>{label}</span>
-        </Link>;
-      })}
-    </nav>
-    {!isHome && <Link to="/" className="mx-auto mt-2 flex w-fit items-center gap-1.5 rounded-lg px-2 py-1 text-[11px] font-black text-[#775700] hover:bg-[#B8860B]/10"><Home size={14}/>رجوع للرئيسية</Link>}
-  </header>;
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!panelRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+
+  useEffect(() => { setOpen(false); }, [pathname]);
+
+  return <div dir="rtl" ref={panelRef} className="fixed right-3 top-[74px] z-[1000] font-sans text-[#111111]">
+    <button aria-label={open ? "إغلاق القائمة" : "فتح قائمة الأدوار"} aria-expanded={open} onClick={() => setOpen((value) => !value)} className="grid h-11 w-11 place-items-center rounded-xl border-2 border-[#B8860B] bg-[#F5F2EB] text-[#111111] shadow-lg transition hover:bg-[#B8860B] hover:text-white">
+      {open ? <X size={21}/> : <Menu size={22}/>}
+    </button>
+    {open && <div className="absolute right-0 top-[calc(100%+8px)] w-56 overflow-hidden rounded-2xl border-2 border-[#B8860B] bg-[#F5F2EB] p-2 shadow-[0_12px_35px_rgba(17,17,17,0.2)]">
+      <nav aria-label="تبديل الأدوار" className="space-y-1">
+        {roles.map(({ label, path, icon: Icon }) => {
+          const active = pathname === path;
+          return <Link key={path} to={path} aria-current={active ? "page" : undefined} onClick={() => setOpen(false)} className={`flex min-h-11 items-center gap-3 rounded-xl border px-3 text-sm font-black transition-colors ${active ? "border-[#B8860B] bg-[#B8860B] text-white" : "border-transparent text-[#111111] hover:border-[#B8860B]/40 hover:bg-white"}`}>
+            <Icon size={17} strokeWidth={2.6}/><span>{label}</span>
+          </Link>;
+        })}
+      </nav>
+      {!isHome && <Link to="/" onClick={() => setOpen(false)} className="mt-2 flex min-h-10 items-center gap-2 border-t border-[#ded8ca] px-3 pt-2 text-xs font-black text-[#775700]"><Home size={15}/>رجوع للرئيسية</Link>}
+    </div>}
+  </div>;
 };
 
 export default RoleNav;
