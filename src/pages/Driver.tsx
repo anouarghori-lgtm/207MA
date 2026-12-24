@@ -8,7 +8,7 @@ import "leaflet/dist/leaflet.css";
 type Point = { lat: number; lng: number; label: string };
 type RiderProfile = { fullName: string; phone: string; city: string; avatar: string };
 type Negotiation = { id: string; speaker: "rider" | "driver"; kind: "offer" | "accept" | "emoji"; amount?: number; emoji?: string; at: string };
-type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; currentFare?: number; tripType: "oneway" | "roundtrip"; createdAt: string; status?: "pending" | "negotiating" | "accepted" | "completed"; rider?: RiderProfile; negotiationHistory?: Negotiation[]; riderConfirmed?: boolean };
+type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; currentFare?: number; agreedFare?: number; tripType: "oneway" | "roundtrip"; createdAt: string; status?: "pending" | "negotiating" | "accepted" | "completed"; rider?: RiderProfile; negotiationHistory?: Negotiation[]; riderConfirmed?: boolean; driverConfirmed?: boolean };
 type AppData = { fares?: { baseFare: number; perKm: number; minFare: number; roundTripMult: number }; rides?: Ride[]; driver?: DriverData };
 type DriverData = { online: boolean; alerts: boolean; approval: "review" | "approved" | "rejected"; docs: string[]; documents?: DriverDocuments; submittedForReview?: boolean; submittedAt?: string; fullName?: string; phone?: string; suspended?: boolean; reviewConfirmedAt?: string; lockedApproved?: boolean; balance: number; completed: number; activeRideId: string | null; stage: "pickup" | "dropoff" | "trip" | "done"; offer: number; driverConfirmed: boolean; riderConfirmed: boolean };
 const KEY = "207ma_app_v1";
@@ -42,6 +42,10 @@ const Driver = ({ onLogout }: { onLogout: () => void }) => {
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
   }, []);
+  useEffect(() => {
+    const agreedRide = rides.find((ride) => ride.status === "accepted" && ride.driverConfirmed && ride.riderConfirmed);
+    if (agreedRide && !driver.activeRideId) updateDriver({ activeRideId: agreedRide.id, stage: "pickup", offer: agreedRide.agreedFare ?? agreedRide.currentFare ?? agreedRide.fare });
+  }, [rides, driver.activeRideId]);
   useEffect(() => {
     navigator.geolocation?.getCurrentPosition((position) => setDriverLocation({ lat: position.coords.latitude, lng: position.coords.longitude, label: "موقعي" }));
   }, []);
@@ -106,25 +110,30 @@ const Driver = ({ onLogout }: { onLogout: () => void }) => {
   const startIncomingRide = () => {
     if (!incomingRide) return;
     const fare = incomingRide.currentFare ?? incomingRide.fare;
-    updateDriver({ activeRideId: incomingRide.id, stage: "pickup", offer: fare, driverConfirmed: true, riderConfirmed: Boolean(incomingRide.riderConfirmed) });
-    setData((current) => ({ ...current, rides: (current.rides ?? []).map((ride) => ride.id === incomingRide.id ? { ...ride, status: "accepted", driverConfirmed: true } : ride) }));
-    setToast("تقبلات الرحلة — التوجه للزبون");
+    const agreed = Boolean(incomingRide.riderConfirmed);
+    updateDriver({ ...(agreed ? { activeRideId: incomingRide.id, stage: "pickup" as const } : {}), offer: fare, driverConfirmed: true, riderConfirmed: agreed });
+    setData((current) => ({ ...current, rides: (current.rides ?? []).map((ride) => ride.id === incomingRide.id ? { ...ride, status: agreed ? "accepted" : ride.status, driverConfirmed: true, agreedFare: agreed ? fare : ride.agreedFare } : ride) }));
+    setToast(agreed ? "تأكد الثمن — التوجه للزبون" : "أكدتي الثمن ديالك — كنتسناو موافقة الزبون");
   };
+  const negotiationRide = activeRide || incomingRide;
   const pushNegotiation = (entry: Negotiation, updates: Partial<Ride>) => {
-    if (!activeRide) return;
-    setData((current) => ({ ...current, rides: (current.rides ?? []).map((ride) => ride.id === activeRide.id ? { ...ride, ...updates, negotiationHistory: [...(ride.negotiationHistory ?? []), entry] } : ride) }));
+    if (!negotiationRide) return;
+    setData((current) => ({ ...current, rides: (current.rides ?? []).map((ride) => ride.id === negotiationRide.id ? { ...ride, ...updates, negotiationHistory: [...(ride.negotiationHistory ?? []), entry] } : ride) }));
   };
   const sendDriverOffer = () => {
     const amount = Number(offerText);
-    if (!activeRide || !Number.isFinite(amount) || amount < 1) return;
-    pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "offer", amount, at: new Date().toISOString() }, { currentFare: amount, status: "negotiating", riderConfirmed: false });
-    updateDriver({ offer: amount, driverConfirmed: true, riderConfirmed: false });
+    if (!negotiationRide || !Number.isFinite(amount) || amount < 1) return;
+    pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "offer", amount, at: new Date().toISOString() }, { currentFare: amount, status: "negotiating", riderConfirmed: false, driverConfirmed: true, agreedFare: undefined });
+        updateDriver({ offer: amount, driverConfirmed: true, riderConfirmed: false });
     setOfferText("");
   };
   const acceptRiderOffer = () => {
-    if (!activeRide) return;
-    pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "accept", amount: activeRide.currentFare ?? activeRide.fare, at: new Date().toISOString() }, { riderConfirmed: true, currentFare: activeRide.currentFare ?? activeRide.fare });
-    updateDriver({ offer: activeRide.currentFare ?? activeRide.fare, driverConfirmed: true, riderConfirmed: true });
+    if (!negotiationRide) return;
+    const fare = negotiationRide.currentFare ?? negotiationRide.fare;
+    const agreed = Boolean(negotiationRide.riderConfirmed);
+    pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "accept", amount: fare, at: new Date().toISOString() }, { driverConfirmed: true, riderConfirmed: agreed, status: agreed ? "accepted" : negotiationRide.status, agreedFare: agreed ? fare : undefined, currentFare: fare });
+    updateDriver({ offer: fare, driverConfirmed: true, riderConfirmed: agreed, ...(agreed ? { activeRideId: negotiationRide.id, stage: "pickup" as const } : {}) });
+    setToast(agreed ? "تأكد الثمن من الطرفين — التوجه للزبون" : "أكدتي الثمن — كنتسناو تأكيد الزبون");
   };
   const sendEmoji = (emoji: string) => { if (activeRide) pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "emoji", emoji, at: new Date().toISOString() }, {}); };
   const continueRide = () => {
@@ -140,6 +149,7 @@ const Driver = ({ onLogout }: { onLogout: () => void }) => {
       <button onClick={toggleOnline} className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-xs font-black ${driver.online ? "border-emerald-700 bg-emerald-700 text-white" : "border-[#B8860B] bg-white text-[#111]"}`}><Power size={15}/>{driver.online ? "متصل" : "غير متصل"}</button>
     </header>
     <div className="mx-auto max-w-2xl space-y-4 px-4 pb-10 pt-4">
+      {incomingRide && <section className="rounded-2xl border-2 border-[#B8860B] bg-white p-4 shadow-md"><div className="mb-3 flex items-center gap-3"><div className="grid h-11 w-11 shrink-0 place-items-center overflow-hidden rounded-full border-2 border-[#B8860B] bg-[#F5F2EB]">{incomingRide.rider?.avatar ? <img src={incomingRide.rider.avatar} alt="صورة الزبون" className="h-full w-full object-cover"/> : <span className="font-black">{(incomingRide.rider?.fullName || "207").split(/\\s+/).slice(0, 2).map((part) => part[0]).join("")}</span>}</div><div className="min-w-0 flex-1"><div className="font-black">{incomingRide.rider?.fullName || "طلب رحلة جديد"}</div><div dir="ltr" className="text-right text-[10px] font-bold text-[#746b57]">{incomingRide.rider?.phone || "—"}</div></div><span className="rounded-full bg-[#B8860B]/15 px-2.5 py-1 text-xs font-black">{incomingRide.currentFare ?? incomingRide.fare} MAD</span></div><div className="space-y-1 rounded-xl bg-[#F5F2EB] p-3 text-xs font-bold"><p><span className="text-[#8b6500]">فين كاين الزبون:</span> {incomingRide.pickup.label}</p><p><span className="text-[#8b6500]">فين باغي يمشي:</span> {incomingRide.dropoff.label}</p><p>{incomingRide.distanceKm} كم · التقديري {incomingRide.fare} MAD</p></div><div className="mt-3 flex gap-1">{["😅", "🤝", "😂", "💸", "😬", "😉"].map((emoji) => <button key={emoji} onClick={() => { if (incomingRide) pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "emoji", emoji, at: new Date().toISOString() }, {}); }} className="grid h-9 w-9 place-items-center rounded-lg bg-[#F5F2EB]">{emoji}</button>)}</div><div className="mt-2 flex gap-2"><input type="number" min="1" value={offerText} onChange={(event) => setOfferText(event.target.value)} placeholder="عرض مضاد MAD" className="min-w-0 flex-1 rounded-xl border border-[#d9d2c3] bg-[#F5F2EB] px-3 text-sm font-bold"/><button onClick={sendDriverOffer} className="rounded-xl bg-[#111] px-3 text-xs font-black text-white">إرسال عرض</button><button onClick={acceptRiderOffer} className="rounded-xl bg-[#B8860B] px-3 text-xs font-black text-white">قبول الثمن / أوكي</button></div><div className="mt-2 text-[10px] font-bold text-[#746b57]">{incomingRide.riderConfirmed ? "الزبون أكد الثمن — أكد أنت لفتح الخريطة" : incomingRide.driverConfirmed ? "أكدت الثمن — كنتسناو الزبون" : "الخريطة كتتحل من بعد موافقة الطرفين"}</div></section>}
       <section className="grid grid-cols-2 gap-3">
         <div className="rounded-2xl border-2 border-[#B8860B] bg-white p-4 shadow-sm"><div className="flex items-center gap-2 text-xs font-bold text-[#746b57]"><CircleDollarSign size={17} className="text-[#B8860B]"/>الرصيد</div><div className="mt-1 text-2xl font-black">{driver.balance.toFixed(0)} <span className="text-xs">MAD</span></div></div>
         <div className="rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm"><div className="flex items-center gap-2 text-xs font-bold text-[#746b57]"><CheckCheck size={17} className="text-[#B8860B]"/>رحلات مكملة</div><div className="mt-1 text-2xl font-black">{driver.completed}</div></div>
