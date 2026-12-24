@@ -9,7 +9,7 @@ type FareConfig = { baseFare: number; perKm: number; minFare: number; roundTripM
 type RiderProfile = { fullName: string; phone: string; city: string; avatar: string };
 type Negotiation = { id: string; speaker: "rider" | "driver"; kind: "offer" | "accept" | "emoji"; amount?: number; emoji?: string; at: string };
 type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; currentFare: number; tripType: "oneway" | "roundtrip"; createdAt: string; status: "pending" | "negotiating" | "accepted" | "completed"; rider: RiderProfile; negotiationHistory: Negotiation[] };
-type StoredData = { fares: FareConfig; rides: Ride[]; rider?: RiderProfile };
+type StoredData = { fares: FareConfig; rides: Ride[]; rider?: RiderProfile; mapPickup?: Point; mapDropoff?: Point };
 const STORAGE_KEY = "207ma_app_v1";
 const DEFAULT_FARES: FareConfig = { baseFare: 25, perKm: 4.5, minFare: 15, roundTripMult: 1.8 };
 const DEFAULT_RIDER: RiderProfile = { fullName: "", phone: "", city: "طنجة", avatar: "" };
@@ -28,8 +28,8 @@ function imageData(file: File) { return new Promise<string>((resolve, reject) =>
 const readStored = (): StoredData => { try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); return { ...saved, fares: { ...DEFAULT_FARES, ...saved.fares }, rides: Array.isArray(saved.rides) ? saved.rides : [], rider: { ...DEFAULT_RIDER, ...saved.rider } }; } catch { return { fares: DEFAULT_FARES, rides: [], rider: DEFAULT_RIDER }; } };
 
 const Index = ({ onLogout }: { onLogout: () => void }) => {
-  const [pickup, setPickup] = useState(initialPickup);
-  const [dropoff, setDropoff] = useState(initialDropoff);
+  const [pickup, setPickup] = useState(() => readStored().mapPickup || initialPickup);
+  const [dropoff, setDropoff] = useState(() => readStored().mapDropoff || initialDropoff);
   const [tripType, setTripType] = useState<"oneway" | "roundtrip">("oneway");
   const [activePoint, setActivePoint] = useState<"pickup" | "dropoff">("pickup");
   const [notice, setNotice] = useState("");
@@ -45,7 +45,26 @@ const Index = ({ onLogout }: { onLogout: () => void }) => {
   useEffect(() => { const sync = (event: StorageEvent) => { if (event.key === STORAGE_KEY) setStored(readStored()); }; window.addEventListener("storage", sync); return () => window.removeEventListener("storage", sync); }, []);
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(""), 3200); return () => window.clearTimeout(timer); }, [notice]);
   const updateRider = (changes: Partial<RiderProfile>) => setStored((current) => ({ ...current, rider: { ...DEFAULT_RIDER, ...current.rider, ...changes } }));
-  const setMapPoint = (lat: number, lng: number) => { const point = { lat, lng, label: `${lat.toFixed(4)}، ${lng.toFixed(4)}` }; if (activePoint === "pickup") setPickup(point); else setDropoff(point); };
+  const setMapPoint = async (lat: number, lng: number) => {
+    const target = activePoint;
+    const coordinates = `${lat.toFixed(4)}، ${lng.toFixed(4)}`;
+    const point = { lat, lng, label: coordinates };
+    if (target === "pickup") setPickup(point); else setDropoff(point);
+    try {
+      const response = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&accept-language=ar,fr`);
+      if (!response.ok) throw new Error("Place lookup unavailable");
+      const result = await response.json() as { name?: string; display_name?: string; address?: Record<string, string> };
+      const address = result.address || {};
+      const placeName = result.name || address.neighbourhood || address.suburb || address.quarter || address.road || address.city_district || address.city || result.display_name?.split(",").slice(0, 2).join("، ");
+      if (!placeName) return;
+      const resolved = { ...point, label: `${placeName}${placeName.includes("طنجة") || placeName.includes("Tangier") ? "" : "، طنجة"}` };
+      if (target === "pickup") setPickup((current) => current.lat === lat && current.lng === lng ? resolved : current);
+      else setDropoff((current) => current.lat === lat && current.lng === lng ? resolved : current);
+      setStored((current) => ({ ...current, [target === "pickup" ? "mapPickup" : "mapDropoff"]: resolved }));
+    } catch {
+      setStored((current) => ({ ...current, [target === "pickup" ? "mapPickup" : "mapDropoff"]: point }));
+    }
+  };
   const requestRide = () => {
     if (!rider.fullName.trim() || !rider.phone.trim()) { setProfileOpen(true); setNotice("كمّل الاسم الكامل ورقم الهاتف قبل طلب السيارة"); return; }
     const ride: Ride = { id: crypto.randomUUID(), pickup, dropoff, distanceKm: Number(distanceKm.toFixed(1)), fare, currentFare: fare, tripType, createdAt: new Date().toISOString(), status: "pending", rider: { ...rider }, negotiationHistory: [] };
