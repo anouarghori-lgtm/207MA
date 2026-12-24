@@ -1,0 +1,81 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { MapContainer, Marker, Polyline, TileLayer } from "react-leaflet";
+import L from "leaflet";
+import { ArrowRight, Bell, BellOff, Check, CheckCheck, CircleDollarSign, FileUp, MapPin, Navigation, Power, Trash2, UploadCloud } from "lucide-react";
+import "leaflet/dist/leaflet.css";
+
+type Point = { lat: number; lng: number; label: string };
+type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; tripType: "oneway" | "roundtrip"; createdAt: string };
+type AppData = { fares?: { baseFare: number; perKm: number; minFare: number; roundTripMult: number }; rides?: Ride[]; driver?: DriverData };
+type DriverData = { online: boolean; alerts: boolean; approval: "review" | "approved" | "rejected"; docs: string[]; balance: number; completed: number; activeRideId: string | null; stage: "pickup" | "dropoff" | "done"; offer: number; driverConfirmed: boolean; riderConfirmed: boolean };
+const KEY = "207ma_app_v1";
+const center: [number, number] = [35.7595, -5.834];
+const defaultDriver: DriverData = { online: false, alerts: true, approval: "review", docs: [], balance: 0, completed: 0, activeRideId: null, stage: "pickup", offer: 0, driverConfirmed: false, riderConfirmed: false };
+const pin = (color: string, label: string) => L.divIcon({ className: "", html: `<div style="width:34px;height:34px;border:3px solid #F5F2EB;border-radius:50% 50% 50% 8px;background:${color};color:white;display:grid;place-items:center;font:bold 12px Arial;transform:rotate(-45deg);box-shadow:0 3px 10px #1115"><span style="transform:rotate(45deg)">${label}</span></div>`, iconSize: [34, 42], iconAnchor: [17, 40] });
+const pickupPin = pin("#B8860B", "P");
+const dropPin = pin("#111111", "D");
+
+const Driver = () => {
+  const [data, setData] = useState<AppData>(() => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { return {}; } });
+  const driver = { ...defaultDriver, ...data.driver };
+  const [toast, setToast] = useState("");
+  const [offerText, setOfferText] = useState("");
+  const audioRef = useRef<AudioContext | null>(null);
+  const notifiedRide = useRef<string | null>(null);
+  const rides = data.rides ?? [];
+  const activeRide = rides.find((ride) => ride.id === driver.activeRideId) ?? null;
+  const incomingRide = driver.online && driver.approval === "approved" ? rides.find((ride) => ride.id !== driver.activeRideId && !driver.completed) ?? null : null;
+
+  useEffect(() => { localStorage.setItem(KEY, JSON.stringify({ ...data, driver })); }, [data, driver]);
+  useEffect(() => { if (!toast) return; const id = window.setTimeout(() => setToast(""), 3500); return () => window.clearTimeout(id); }, [toast]);
+  useEffect(() => {
+    if (!incomingRide || !driver.alerts || notifiedRide.current === incomingRide.id) return;
+    notifiedRide.current = incomingRide.id;
+    try {
+      const audio = audioRef.current ?? new AudioContext();
+      audioRef.current = audio;
+      if (audio.state === "suspended") void audio.resume();
+      const oscillator = audio.createOscillator();
+      const gain = audio.createGain();
+      oscillator.type = "sine"; oscillator.frequency.value = 880; gain.gain.value = 0.08;
+      oscillator.connect(gain); gain.connect(audio.destination); oscillator.start();
+      window.setTimeout(() => { oscillator.stop(); }, 220);
+    } catch { /* Audio may be unavailable until the user interacts with the page. */ }
+  }, [incomingRide, driver.alerts]);
+  const updateDriver = (changes: Partial<DriverData>) => setData((current) => ({ ...current, driver: { ...defaultDriver, ...current.driver, ...changes } }));
+  const journeyPoints = useMemo(() => activeRide ? (driver.stage === "pickup" ? [center, [activeRide.pickup.lat, activeRide.pickup.lng] as [number, number]] : [[activeRide.pickup.lat, activeRide.pickup.lng] as [number, number], [activeRide.dropoff.lat, activeRide.dropoff.lng] as [number, number]]) : [], [activeRide, driver.stage]);
+  const startIncomingRide = () => { if (!incomingRide) return; updateDriver({ activeRideId: incomingRide.id, stage: "pickup", offer: incomingRide.fare, driverConfirmed: false, riderConfirmed: false }); setToast("تقبلات الرحلة — الطريق لنقطة الانطلاق"); };
+  const continueRide = () => { if (driver.stage === "pickup") { updateDriver({ stage: "dropoff" }); setToast("وصلتي للزبون. تبدّل المسار للوجهة"); } else { if (!activeRide) return; updateDriver({ stage: "done", activeRideId: null, completed: driver.completed + 1, balance: driver.balance + (driver.offer || activeRide.fare) }); setData((current) => ({ ...current, rides: (current.rides ?? []).filter((ride) => ride.id !== activeRide.id) })); setToast("سالِت الرحلة وتزاد الرصيد ديالك"); } };
+  const adminStatus = driver.approval === "approved" ? "مقبول" : driver.approval === "rejected" ? "مرفوض" : "قيد المراجعة";
+  const confirmOffer = () => { if (!activeRide || !offerText) return; const offer = Math.max(1, Number(offerText)); const driverConfirmed = true; const riderConfirmed = Math.abs(offer - activeRide.fare) <= 2; updateDriver({ offer, driverConfirmed, riderConfirmed }); setOfferText(""); setToast(riderConfirmed ? "توافق الثمن من الطرفين 🤝" : "تسيفط العرض للزبون 😅"); };
+
+  return <main dir="rtl" className="min-h-screen bg-[#F5F2EB] font-sans text-[#111111]">
+    <header className="sticky top-0 z-[500] flex h-[66px] items-center justify-between border-b-[3px] border-[#B8860B] bg-[#F5F2EB]/95 px-4 shadow-sm backdrop-blur">
+      <div className="flex items-center gap-2"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#B8860B] text-white"><Navigation size={19}/></span><span className="text-xl font-black tracking-wider">207MA</span><span className="rounded-lg bg-[#111111] px-2 py-1 text-[10px] font-black text-white">السائق</span></div>
+      <button onClick={() => updateDriver({ online: !driver.online })} className={`flex items-center gap-2 rounded-xl border-2 px-3 py-2 text-xs font-black ${driver.online ? "border-emerald-700 bg-emerald-700 text-white" : "border-[#B8860B] bg-white text-[#111]"}`}><Power size={15}/>{driver.online ? "متصل" : "غير متصل"}</button>
+    </header>
+    <div className="mx-auto max-w-2xl space-y-4 px-4 pb-10 pt-4">
+      <section className="grid grid-cols-2 gap-3">
+        <div className="rounded-2xl border-2 border-[#B8860B] bg-white p-4 shadow-sm"><div className="flex items-center gap-2 text-xs font-bold text-[#746b57]"><CircleDollarSign size={17} className="text-[#B8860B]"/>الرصيد</div><div className="mt-1 text-2xl font-black">{driver.balance.toFixed(0)} <span className="text-xs">MAD</span></div></div>
+        <div className="rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm"><div className="flex items-center gap-2 text-xs font-bold text-[#746b57]"><CheckCheck size={17} className="text-[#B8860B]"/>رحلات مكملة</div><div className="mt-1 text-2xl font-black">{driver.completed}</div></div>
+      </section>
+      <section className="rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm">
+        <div className="mb-3 flex items-center justify-between"><div><h1 className="font-black">الوثائق والتحقق</h1><p className="text-[11px] font-bold text-[#746b57]">خاص الإدارة تصادق على الملف قبل الخدمة</p></div><span className={`rounded-full px-3 py-1.5 text-xs font-black ${driver.approval === "approved" ? "bg-emerald-100 text-emerald-800" : driver.approval === "rejected" ? "bg-red-100 text-red-800" : "bg-[#B8860B]/15 text-[#775700]"}`}>{adminStatus}</span></div>
+        <label className="flex cursor-pointer items-center justify-center gap-2 rounded-xl border-2 border-dashed border-[#B8860B]/60 bg-[#F5F2EB] px-3 py-3 text-sm font-bold"><UploadCloud size={18} className="text-[#B8860B]"/>رفع الوثائق / بطاقة التعريف<input type="file" accept="image/*,.pdf" multiple className="hidden" onChange={(event) => { const names = Array.from(event.target.files ?? []).map((file) => file.name); if (names.length) updateDriver({ docs: [...driver.docs, ...names], approval: "review" }); event.currentTarget.value = ""; }}/></label>
+        {driver.docs.length > 0 && <div className="mt-2 space-y-1">{driver.docs.map((name, index) => <div key={`${name}-${index}`} className="flex items-center gap-2 text-xs font-bold"><FileUp size={14} className="text-[#B8860B]"/><span className="truncate">{name}</span></div>)}</div>}
+        <p className="mt-2 text-[10px] leading-4 text-[#746b57]">الملفات كيبقاو على جهازك فقط. الموافقة الإدارية كتتحدّث محلياً فهاد النسخة التجريبية.</p>
+        {driver.approval !== "approved" && <button onClick={() => updateDriver({ approval: "approved" })} className="mt-3 w-full rounded-xl border-2 border-[#9b7100] bg-[#B8860B] py-2.5 text-sm font-black text-white">محاكاة موافقة الإدارة</button>}
+      </section>
+      <section className="flex items-center justify-between rounded-2xl border border-[#d9d2c3] bg-white px-4 py-3 shadow-sm"><div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#B8860B]/10 text-[#926900]">{driver.alerts ? <Bell size={17}/> : <BellOff size={17}/>}</span><div><div className="text-sm font-black">تنبيه الرحلات الجديدة</div><div className="text-[10px] font-bold text-[#746b57]">صوت قصير عند وصول طلب</div></div></div><button aria-label="تبديل التنبيه الصوتي" onClick={() => updateDriver({ alerts: !driver.alerts })} className={`relative h-7 w-12 rounded-full transition ${driver.alerts ? "bg-[#B8860B]" : "bg-[#c8c2b6]"}`}><span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${driver.alerts ? "left-1" : "left-6"}`}/></button></section>
+      {driver.online && driver.approval !== "approved" && <div className="rounded-xl border border-amber-600/40 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">الحساب خاصو الموافقة باش يبان ليك طلبات الرحلات.</div>}
+      {incomingRide && !activeRide && <section className="rounded-2xl border-2 border-[#B8860B] bg-white p-4 shadow-md"><div className="mb-3 flex items-center justify-between"><h2 className="font-black">طلب رحلة جديد 🚕</h2><span className="rounded-full bg-[#B8860B]/15 px-2 py-1 text-xs font-black">{incomingRide.fare} MAD</span></div><p className="text-xs font-bold">{incomingRide.pickup.label} <ArrowRight className="mx-1 inline" size={13}/> {incomingRide.dropoff.label}</p><button onClick={startIncomingRide} className="mt-3 w-full rounded-xl bg-[#B8860B] py-3 text-sm font-black text-white">قبول الرحلة</button></section>}
+      {activeRide && <section className="overflow-hidden rounded-2xl border-2 border-[#B8860B] bg-white shadow-md"><div className="flex items-center justify-between px-4 py-3"><div><div className="text-[10px] font-bold text-[#746b57]">المسار الحالي</div><h2 className="font-black">{driver.stage === "pickup" ? "توجّه لنقطة الانطلاق" : "الرحلة نحو الوجهة"}</h2></div><span className="rounded-lg bg-[#F5F2EB] px-2 py-1 text-xs font-black">{driver.stage === "pickup" ? "1 / 2" : "2 / 2"}</span></div><div className="h-[230px]"><MapContainer center={center} zoom={13} zoomControl={false} className="h-full w-full"><TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/><Marker position={[activeRide.pickup.lat, activeRide.pickup.lng]} icon={pickupPin}/><Marker position={[activeRide.dropoff.lat, activeRide.dropoff.lng]} icon={dropPin}/><Polyline positions={journeyPoints} pathOptions={{ color: "#B8860B", weight: 5 }}/></MapContainer></div><div className="space-y-2 p-4"><p className="text-xs font-bold"><MapPin size={14} className="ml-1 inline text-[#B8860B]"/>{driver.stage === "pickup" ? activeRide.pickup.label : activeRide.dropoff.label}</p><button onClick={continueRide} className="w-full rounded-xl bg-[#B8860B] py-3 text-sm font-black text-white">{driver.stage === "pickup" ? "وصلت للزبون" : "إنهاء الرحلة"}</button></div></section>}
+      {activeRide && <section className="rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm"><div className="mb-3 flex items-center justify-between"><h2 className="font-black">تفاهمو على الثمن</h2><span className="text-sm font-black text-[#8b6500]">{activeRide.fare} MAD</span></div><div className="mb-3 flex flex-wrap gap-2">{["😅", "🤝", "😂", "💸", "😬", "😉"].map((emoji) => <button key={emoji} onClick={() => setToast(`${emoji} تسيفطات للزبون`)} className="grid h-10 w-10 place-items-center rounded-xl border border-[#ded8ca] bg-[#F5F2EB] text-xl">{emoji}</button>)}</div><div className="flex gap-2"><input inputMode="numeric" value={offerText} onChange={(event) => setOfferText(event.target.value)} placeholder="عرضك بالدرهم" className="min-w-0 flex-1 rounded-xl border border-[#d9d2c3] bg-[#F5F2EB] px-3 text-sm font-bold outline-none focus:border-[#B8860B]"/><button onClick={confirmOffer} className="rounded-xl bg-[#111111] px-4 text-xs font-black text-white">إرسال العرض</button></div><div className="mt-3 flex items-center justify-between rounded-xl bg-[#F5F2EB] px-3 py-2 text-xs font-bold"><span>{driver.driverConfirmed ? "✅ عرض السائق" : "⏳ تأكيد السائق"}</span><span>{driver.riderConfirmed ? "✅ موافقة الزبون" : "⏳ موافقة الزبون"}</span></div></section>}
+      <section className="rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm"><div className="mb-3 flex items-center justify-between"><div><h2 className="font-black">الطلبات المحفوظة</h2><p className="text-[10px] font-bold text-[#746b57]">محفوظة محلياً فهاد الجهاز</p></div><span className="rounded-lg bg-[#F5F2EB] px-2 py-1 text-xs font-black">{rides.length}</span></div>{rides.length === 0 ? <p className="rounded-xl bg-[#F5F2EB] px-3 py-3 text-center text-xs font-bold text-[#746b57]">ما كايناش طلبات محفوظة دابا</p> : <div className="space-y-2">{rides.map((ride) => <div key={ride.id} className="flex items-center gap-3 rounded-xl bg-[#F5F2EB] p-3"><div className="min-w-0 flex-1"><div className="truncate text-xs font-black">{ride.pickup.label} ← {ride.dropoff.label}</div><div className="mt-1 text-[10px] font-bold text-[#746b57]">{ride.distanceKm} كم · {ride.fare} MAD</div></div><button aria-label="حذف الرحلة المحفوظة" onClick={() => { setData((current) => ({ ...current, rides: (current.rides ?? []).filter((item) => item.id !== ride.id) })); if (driver.activeRideId === ride.id) updateDriver({ activeRideId: null }); setToast("تحيدات الرحلة من السجل"); }} className="grid h-9 w-9 place-items-center rounded-lg border border-red-200 bg-white text-red-700"><Trash2 size={16}/></button></div>)}</div>}</section>
+      {driver.driverConfirmed && <div className="flex items-center justify-center gap-2 text-xs font-bold text-[#746b57]"><Check size={14} className="text-emerald-700"/>التفاوض كيتسجل محلياً</div>}
+    </div>
+    {toast && <div role="status" className="fixed bottom-4 left-1/2 z-[700] w-[calc(100%-32px)] max-w-sm -translate-x-1/2 rounded-2xl bg-[#111111] px-4 py-3 text-center text-sm font-bold text-white shadow-xl">{toast}</div>}
+  </main>;
+};
+
+export default Driver;
