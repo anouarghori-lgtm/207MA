@@ -16,7 +16,7 @@ const center: [number, number] = [35.7595, -5.834];
 const defaultDriver: DriverData = { online: false, alerts: true, approval: "review", docs: [], documents: {}, submittedForReview: false, submittedAt: undefined, fullName: "", phone: "", suspended: false, balance: 0, completed: 0, activeRideId: null, stage: "pickup", offer: 0, driverConfirmed: false, riderConfirmed: false };
 const pin = (color: string, label: string) => L.divIcon({ className: "", html: `<div style="width:34px;height:34px;border:3px solid #F5F2EB;border-radius:50% 50% 50% 8px;background:${color};color:white;display:grid;place-items:center;font:bold 12px Arial;transform:rotate(-45deg);box-shadow:0 3px 10px #1115"><span style="transform:rotate(45deg)">${label}</span></div>`, iconSize: [34, 42], iconAnchor: [17, 40] });
 const readAppData = (): AppData => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { return {}; } };
-const pickupPin = pin("#B8860B", "P");
+const riderPin = (rider?: RiderProfile) => { const avatar = rider?.avatar?.startsWith("data:image/") ? rider.avatar : ""; const initials = (rider?.fullName || "").trim().split(/\\s+/).slice(0, 2).map((part) => part[0] || "").join("").replace(/[&<>"']/g, "") || "207"; const content = avatar ? `<img src="${avatar}" style="width:100%;height:100%;object-fit:cover;border-radius:9999px"/>` : `<span style="font:bold 13px Arial;color:#111">${initials}</span>`; return L.divIcon({ className: "", html: `<div style="width:42px;height:42px;border:3px solid #B8860B;border-radius:9999px;background:#F5F2EB;display:grid;place-items:center;overflow:hidden;box-shadow:0 3px 12px #1115">${content}</div>`, iconSize: [42, 42], iconAnchor: [21, 21] }); };
 const dropPin = pin("#111111", "D");
 
 const Driver = ({ onLogout }: { onLogout: () => void }) => {
@@ -33,6 +33,7 @@ const Driver = ({ onLogout }: { onLogout: () => void }) => {
   const profileComplete = Boolean(driver.fullName?.trim() && driver.phone?.trim());
   const readyForDispatch = Boolean(driver.lockedApproved && driver.approval === "approved" && documentsApproved && profileComplete && !driver.suspended);
   const activeRide = rides.find((ride) => ride.id === driver.activeRideId) ?? null;
+  const pickupPin = riderPin(activeRide?.rider);
   const incomingRide = driver.online && readyForDispatch ? rides.find((ride) => ride.id !== driver.activeRideId && ride.status !== "accepted" && ride.status !== "completed") ?? null : null;
 
   useEffect(() => { localStorage.setItem(KEY, JSON.stringify({ ...data, driver })); }, [data, driver]);
