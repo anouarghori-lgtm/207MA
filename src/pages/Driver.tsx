@@ -1,26 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MapContainer, Marker, Polyline, TileLayer } from "react-leaflet";
 import L from "leaflet";
-import { ArrowRight, Bell, BellOff, Check, CheckCheck, ChevronDown, CircleDollarSign, MapPin, Navigation, Power, Trash2 } from "lucide-react";
+import { ArrowRight, Bell, BellOff, Check, CheckCheck, ChevronDown, CircleDollarSign, MapPin, Navigation, Power, Trash2, UserRound } from "lucide-react";
 import VehicleDocuments, { documentSlots, type DriverDocuments } from "@/components/VehicleDocuments";
 import "leaflet/dist/leaflet.css";
 
 type Point = { lat: number; lng: number; label: string };
-type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; tripType: "oneway" | "roundtrip"; createdAt: string };
+type RiderProfile = { fullName: string; phone: string; city: string; avatar: string };
+type Negotiation = { id: string; speaker: "rider" | "driver"; kind: "offer" | "accept" | "emoji"; amount?: number; emoji?: string; at: string };
+type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; currentFare?: number; tripType: "oneway" | "roundtrip"; createdAt: string; status?: "pending" | "negotiating" | "accepted" | "completed"; rider?: RiderProfile; negotiationHistory?: Negotiation[]; riderConfirmed?: boolean };
 type AppData = { fares?: { baseFare: number; perKm: number; minFare: number; roundTripMult: number }; rides?: Ride[]; driver?: DriverData };
-type DriverData = { online: boolean; alerts: boolean; approval: "review" | "approved" | "rejected"; docs: string[]; documents?: DriverDocuments; submittedForReview?: boolean; submittedAt?: string; fullName?: string; phone?: string; suspended?: boolean; reviewConfirmedAt?: string; lockedApproved?: boolean; balance: number; completed: number; activeRideId: string | null; stage: "pickup" | "dropoff" | "done"; offer: number; driverConfirmed: boolean; riderConfirmed: boolean };
+type DriverData = { online: boolean; alerts: boolean; approval: "review" | "approved" | "rejected"; docs: string[]; documents?: DriverDocuments; submittedForReview?: boolean; submittedAt?: string; fullName?: string; phone?: string; suspended?: boolean; reviewConfirmedAt?: string; lockedApproved?: boolean; balance: number; completed: number; activeRideId: string | null; stage: "pickup" | "dropoff" | "trip" | "done"; offer: number; driverConfirmed: boolean; riderConfirmed: boolean };
 const KEY = "207ma_app_v1";
 const center: [number, number] = [35.7595, -5.834];
 const defaultDriver: DriverData = { online: false, alerts: true, approval: "review", docs: [], documents: {}, submittedForReview: false, submittedAt: undefined, fullName: "", phone: "", suspended: false, balance: 0, completed: 0, activeRideId: null, stage: "pickup", offer: 0, driverConfirmed: false, riderConfirmed: false };
 const pin = (color: string, label: string) => L.divIcon({ className: "", html: `<div style="width:34px;height:34px;border:3px solid #F5F2EB;border-radius:50% 50% 50% 8px;background:${color};color:white;display:grid;place-items:center;font:bold 12px Arial;transform:rotate(-45deg);box-shadow:0 3px 10px #1115"><span style="transform:rotate(45deg)">${label}</span></div>`, iconSize: [34, 42], iconAnchor: [17, 40] });
+const readAppData = (): AppData => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { return {}; } };
 const pickupPin = pin("#B8860B", "P");
 const dropPin = pin("#111111", "D");
 
 const Driver = () => {
-  const [data, setData] = useState<AppData>(() => { try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch { return {}; } });
+  const [data, setData] = useState<AppData>(readAppData);
   const driver = { ...defaultDriver, ...data.driver };
   const [toast, setToast] = useState("");
   const [offerText, setOfferText] = useState("");
+  const [driverLocation, setDriverLocation] = useState<Point>({ lat: center[0], lng: center[1], label: "طنجة" });
+  const [routePoints, setRoutePoints] = useState<[number, number][]>([]);
   const audioRef = useRef<AudioContext | null>(null);
   const notifiedRide = useRef<string | null>(null);
   const rides = data.rides ?? [];
@@ -28,9 +33,33 @@ const Driver = () => {
   const profileComplete = Boolean(driver.fullName?.trim() && driver.phone?.trim());
   const readyForDispatch = Boolean(driver.lockedApproved && driver.approval === "approved" && documentsApproved && profileComplete && !driver.suspended);
   const activeRide = rides.find((ride) => ride.id === driver.activeRideId) ?? null;
-  const incomingRide = driver.online && readyForDispatch ? rides.find((ride) => ride.id !== driver.activeRideId) ?? null : null;
+  const incomingRide = driver.online && readyForDispatch ? rides.find((ride) => ride.id !== driver.activeRideId && ride.status !== "accepted" && ride.status !== "completed") ?? null : null;
 
   useEffect(() => { localStorage.setItem(KEY, JSON.stringify({ ...data, driver })); }, [data, driver]);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => { if (event.key === KEY) setData(readAppData()); };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+  useEffect(() => {
+    navigator.geolocation?.getCurrentPosition((position) => setDriverLocation({ lat: position.coords.latitude, lng: position.coords.longitude, label: "موقعي" }));
+  }, []);
+  useEffect(() => {
+    if (!activeRide) { setRoutePoints([]); return; }
+    const start = driver.stage === "pickup" ? driverLocation : activeRide.pickup;
+    const end = driver.stage === "pickup" ? activeRide.pickup : activeRide.dropoff;
+    const fallback: [number, number][] = [[start.lat, start.lng], [end.lat, end.lng]];
+    const controller = new AbortController();
+    setRoutePoints(fallback);
+    fetch(`https://router.project-osrm.org/route/v1/driving/${start.lng},${start.lat};${end.lng},${end.lat}?overview=full&geometries=geojson`, { signal: controller.signal })
+      .then((response) => response.json())
+      .then((result: { routes?: { geometry?: { coordinates?: [number, number][] } }[] }) => {
+        const coordinates = result.routes?.[0]?.geometry?.coordinates;
+        if (coordinates?.length) setRoutePoints(coordinates.map(([lng, lat]) => [lat, lng]));
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [activeRide, driver.stage, driverLocation]);
   useEffect(() => { if (!toast) return; const id = window.setTimeout(() => setToast(""), 3500); return () => window.clearTimeout(id); }, [toast]);
   useEffect(() => {
     if (!incomingRide || !driver.alerts || notifiedRide.current === incomingRide.id) return;
@@ -73,11 +102,36 @@ const Driver = () => {
       window.setTimeout(() => { oscillator.stop(); void audio.close(); }, 180);
     } catch { /* Audio may be unavailable on this device. */ }
   };
-  const journeyPoints = useMemo(() => activeRide ? (driver.stage === "pickup" ? [center, [activeRide.pickup.lat, activeRide.pickup.lng] as [number, number]] : [[activeRide.pickup.lat, activeRide.pickup.lng] as [number, number], [activeRide.dropoff.lat, activeRide.dropoff.lng] as [number, number]]) : [], [activeRide, driver.stage]);
-  const startIncomingRide = () => { if (!incomingRide) return; updateDriver({ activeRideId: incomingRide.id, stage: "pickup", offer: incomingRide.fare, driverConfirmed: false, riderConfirmed: false }); setToast("تقبلات الرحلة — الطريق لنقطة الانطلاق"); };
-  const continueRide = () => { if (driver.stage === "pickup") { updateDriver({ stage: "dropoff" }); setToast("وصلتي للزبون. تبدّل المسار للوجهة"); } else { if (!activeRide) return; updateDriver({ stage: "done", activeRideId: null, completed: driver.completed + 1, balance: driver.balance + (driver.offer || activeRide.fare) }); setData((current) => ({ ...current, rides: (current.rides ?? []).filter((ride) => ride.id !== activeRide.id) })); setToast("سالِت الرحلة وتزاد الرصيد ديالك"); } };
-  const adminStatus = driver.approval === "approved" ? "مقبول" : driver.approval === "rejected" ? "مرفوض" : "قيد المراجعة";
-  const confirmOffer = () => { if (!activeRide || !offerText) return; const offer = Math.max(1, Number(offerText)); const driverConfirmed = true; const riderConfirmed = Math.abs(offer - activeRide.fare) <= 2; updateDriver({ offer, driverConfirmed, riderConfirmed }); setOfferText(""); setToast(riderConfirmed ? "توافق الثمن من الطرفين 🤝" : "تسيفط العرض للزبون 😅"); };
+  const startIncomingRide = () => {
+    if (!incomingRide) return;
+    const fare = incomingRide.currentFare ?? incomingRide.fare;
+    updateDriver({ activeRideId: incomingRide.id, stage: "pickup", offer: fare, driverConfirmed: true, riderConfirmed: Boolean(incomingRide.riderConfirmed) });
+    setData((current) => ({ ...current, rides: (current.rides ?? []).map((ride) => ride.id === incomingRide.id ? { ...ride, status: "accepted", driverConfirmed: true } : ride) }));
+    setToast("تقبلات الرحلة — التوجه للزبون");
+  };
+  const pushNegotiation = (entry: Negotiation, updates: Partial<Ride>) => {
+    if (!activeRide) return;
+    setData((current) => ({ ...current, rides: (current.rides ?? []).map((ride) => ride.id === activeRide.id ? { ...ride, ...updates, negotiationHistory: [...(ride.negotiationHistory ?? []), entry] } : ride) }));
+  };
+  const sendDriverOffer = () => {
+    const amount = Number(offerText);
+    if (!activeRide || !Number.isFinite(amount) || amount < 1) return;
+    pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "offer", amount, at: new Date().toISOString() }, { currentFare: amount, status: "negotiating", riderConfirmed: false });
+    updateDriver({ offer: amount, driverConfirmed: true, riderConfirmed: false });
+    setOfferText("");
+  };
+  const acceptRiderOffer = () => {
+    if (!activeRide) return;
+    pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "accept", amount: activeRide.currentFare ?? activeRide.fare, at: new Date().toISOString() }, { riderConfirmed: true, currentFare: activeRide.currentFare ?? activeRide.fare });
+    updateDriver({ offer: activeRide.currentFare ?? activeRide.fare, driverConfirmed: true, riderConfirmed: true });
+  };
+  const sendEmoji = (emoji: string) => { if (activeRide) pushNegotiation({ id: crypto.randomUUID(), speaker: "driver", kind: "emoji", emoji, at: new Date().toISOString() }, {}); };
+  const continueRide = () => {
+    if (driver.stage === "pickup") { updateDriver({ stage: "dropoff" }); setToast("وصلتي للزبون — التوجه للوجهة"); }
+    else if (driver.stage === "dropoff") { updateDriver({ stage: "trip" }); setToast("بدأت الرحلة نحو الوجهة"); }
+    else { if (!activeRide) return; updateDriver({ stage: "done", activeRideId: null, completed: driver.completed + 1, balance: driver.balance + (driver.offer || activeRide.currentFare || activeRide.fare) }); setData((current) => ({ ...current, rides: (current.rides ?? []).map((ride) => ride.id === activeRide.id ? { ...ride, status: "completed" } : ride) })); setToast("سالِت الرحلة وتزاد الرصيد ديالك"); }
+  };
+  const adminStatus = driver.lockedApproved ? "مقبول وجاهز للعمل" : driver.approval === "rejected" ? "مرفوض" : "قيد المراجعة";
 
   return <main dir="rtl" className="min-h-screen bg-[#F5F2EB] font-sans text-[#111111]">
     <header className="sticky top-0 z-[500] flex h-[66px] items-center justify-between border-b-[3px] border-[#B8860B] bg-[#F5F2EB]/95 px-4 shadow-sm backdrop-blur">
@@ -101,9 +155,9 @@ const Driver = () => {
       </details>
       <section className="flex items-center justify-between rounded-2xl border border-[#d9d2c3] bg-white px-4 py-3 shadow-sm"><div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-[#B8860B]/10 text-[#926900]">{driver.alerts ? <Bell size={17}/> : <BellOff size={17}/>}</span><div><div className="text-sm font-black">تنبيه الرحلات الجديدة</div><div className="text-[10px] font-bold text-[#746b57]">صوت قصير عند وصول طلب</div></div></div><button aria-label="تبديل التنبيه الصوتي" onClick={() => updateDriver({ alerts: !driver.alerts })} className={`relative h-7 w-12 rounded-full transition ${driver.alerts ? "bg-[#B8860B]" : "bg-[#c8c2b6]"}`}><span className={`absolute top-1 h-5 w-5 rounded-full bg-white shadow transition-all ${driver.alerts ? "left-1" : "left-6"}`}/></button></section>
       {driver.online && driver.approval !== "approved" && <div className="rounded-xl border border-amber-600/40 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">الحساب خاصو الموافقة باش يبان ليك طلبات الرحلات.</div>}
-      {incomingRide && !activeRide && <section className="rounded-2xl border-2 border-[#B8860B] bg-white p-4 shadow-md"><div className="mb-3 flex items-center justify-between"><h2 className="font-black">طلب رحلة جديد 🚕</h2><span className="rounded-full bg-[#B8860B]/15 px-2 py-1 text-xs font-black">{incomingRide.fare} MAD</span></div><p className="text-xs font-bold">{incomingRide.pickup.label} <ArrowRight className="mx-1 inline" size={13}/> {incomingRide.dropoff.label}</p><button onClick={startIncomingRide} className="mt-3 w-full rounded-xl bg-[#B8860B] py-3 text-sm font-black text-white">قبول الرحلة</button></section>}
-      {activeRide && <section className="overflow-hidden rounded-2xl border-2 border-[#B8860B] bg-white shadow-md"><div className="flex items-center justify-between px-4 py-3"><div><div className="text-[10px] font-bold text-[#746b57]">المسار الحالي</div><h2 className="font-black">{driver.stage === "pickup" ? "توجّه لنقطة الانطلاق" : "الرحلة نحو الوجهة"}</h2></div><span className="rounded-lg bg-[#F5F2EB] px-2 py-1 text-xs font-black">{driver.stage === "pickup" ? "1 / 2" : "2 / 2"}</span></div><div className="h-[230px]"><MapContainer center={center} zoom={13} zoomControl={false} className="h-full w-full"><TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/><Marker position={[activeRide.pickup.lat, activeRide.pickup.lng]} icon={pickupPin}/><Marker position={[activeRide.dropoff.lat, activeRide.dropoff.lng]} icon={dropPin}/><Polyline positions={journeyPoints} pathOptions={{ color: "#B8860B", weight: 5 }}/></MapContainer></div><div className="space-y-2 p-4"><p className="text-xs font-bold"><MapPin size={14} className="ml-1 inline text-[#B8860B]"/>{driver.stage === "pickup" ? activeRide.pickup.label : activeRide.dropoff.label}</p><button onClick={continueRide} className="w-full rounded-xl bg-[#B8860B] py-3 text-sm font-black text-white">{driver.stage === "pickup" ? "وصلت للزبون" : "إنهاء الرحلة"}</button></div></section>}
-      {activeRide && <section className="rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm"><div className="mb-3 flex items-center justify-between"><h2 className="font-black">تفاهمو على الثمن</h2><span className="text-sm font-black text-[#8b6500]">{activeRide.fare} MAD</span></div><div className="mb-3 flex flex-wrap gap-2">{["😅", "🤝", "😂", "💸", "😬", "😉"].map((emoji) => <button key={emoji} onClick={() => setToast(`${emoji} تسيفطات للزبون`)} className="grid h-10 w-10 place-items-center rounded-xl border border-[#ded8ca] bg-[#F5F2EB] text-xl">{emoji}</button>)}</div><div className="flex gap-2"><input inputMode="numeric" value={offerText} onChange={(event) => setOfferText(event.target.value)} placeholder="عرضك بالدرهم" className="min-w-0 flex-1 rounded-xl border border-[#d9d2c3] bg-[#F5F2EB] px-3 text-sm font-bold outline-none focus:border-[#B8860B]"/><button onClick={confirmOffer} className="rounded-xl bg-[#111111] px-4 text-xs font-black text-white">إرسال العرض</button></div><div className="mt-3 flex items-center justify-between rounded-xl bg-[#F5F2EB] px-3 py-2 text-xs font-bold"><span>{driver.driverConfirmed ? "✅ عرض السائق" : "⏳ تأكيد السائق"}</span><span>{driver.riderConfirmed ? "✅ موافقة الزبون" : "⏳ موافقة الزبون"}</span></div></section>}
+      {incomingRide && !activeRide && <section className="rounded-2xl border-2 border-[#B8860B] bg-white p-4 shadow-md"><div className="mb-3 flex items-center justify-between"><div className="flex items-center gap-2"><div className="grid h-10 w-10 place-items-center overflow-hidden rounded-full border-2 border-[#B8860B] bg-[#F5F2EB]">{incomingRide.rider?.avatar ? <img src={incomingRide.rider.avatar} alt="صورة الزبون" className="h-full w-full object-cover"/> : <UserRound size={18}/>}</div><div><h2 className="font-black">{incomingRide.rider?.fullName || "طلب رحلة جديد"}</h2><p dir="ltr" className="text-right text-[10px] font-bold text-[#746b57]">{incomingRide.rider?.phone || ""} · {incomingRide.rider?.city || "طنجة"}</p></div></div><span className="rounded-full bg-[#B8860B]/15 px-2 py-1 text-xs font-black">{incomingRide.currentFare ?? incomingRide.fare} MAD</span></div><p className="text-xs font-bold">{incomingRide.pickup.label} <ArrowRight className="mx-1 inline" size={13}/> {incomingRide.dropoff.label}</p><div className="mt-1 text-[10px] font-bold text-[#746b57]">{incomingRide.distanceKm} كم · {incomingRide.tripType === "roundtrip" ? "ذهاب وإياب" : "ذهاب فقط"}</div><button onClick={startIncomingRide} className="mt-3 w-full rounded-xl bg-[#B8860B] py-3 text-sm font-black text-white">قبول الرحلة</button></section>}
+      {activeRide && <section className="overflow-hidden rounded-2xl border-2 border-[#B8860B] bg-white shadow-md"><div className="flex items-center justify-between px-4 py-3"><div><div className="text-[10px] font-bold text-[#746b57]">المسار الحالي</div><h2 className="font-black">{driver.stage === "pickup" ? "التوجه للزبون" : "التوجه للوجهة"}</h2></div><span className="rounded-lg bg-[#F5F2EB] px-2 py-1 text-xs font-black">{driver.stage === "pickup" ? "1 / 2" : "2 / 2"}</span></div><div className="h-[230px]"><MapContainer center={center} zoom={13} zoomControl={false} className="h-full w-full"><TileLayer attribution='&copy; OpenStreetMap' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"/><Marker position={[activeRide.pickup.lat, activeRide.pickup.lng]} icon={pickupPin}/><Marker position={[activeRide.dropoff.lat, activeRide.dropoff.lng]} icon={dropPin}/><Polyline positions={routePoints} pathOptions={{ color: "#B8860B", weight: 5 }}/></MapContainer></div><div className="space-y-2 p-4"><p className="text-xs font-bold"><MapPin size={14} className="ml-1 inline text-[#B8860B]"/>{driver.stage === "pickup" ? activeRide.pickup.label : activeRide.dropoff.label}</p><button onClick={continueRide} className="w-full rounded-xl bg-[#B8860B] py-3 text-sm font-black text-white">{driver.stage === "pickup" ? "وصلت للزبون" : driver.stage === "dropoff" ? "بدأت الرحلة" : "إنهاء الرحلة"}</button></div></section>}
+      {activeRide && <details className="group rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm"><summary className="flex cursor-pointer list-none items-center justify-between"><span className="font-black">تفاوض الثمن · {activeRide.rider?.fullName || "الزبون"}</span><span className="flex items-center gap-2"><span className="rounded-full bg-[#B8860B]/15 px-2 py-1 text-[10px] font-black">{activeRide.currentFare ?? activeRide.fare} MAD</span><ChevronDown size={17} className="text-[#8b6500] transition-transform group-open:rotate-180"/></span></summary><div className="mt-3"><div className="mb-3 flex flex-wrap gap-2">{["😅", "🤝", "😂", "💸", "😬", "😉"].map((emoji) => <button key={emoji} onClick={() => sendEmoji(emoji)} className="grid h-10 w-10 place-items-center rounded-xl border border-[#ded8ca] bg-[#F5F2EB] text-xl">{emoji}</button>)}</div><div className="max-h-28 space-y-1 overflow-y-auto">{(activeRide.negotiationHistory ?? []).slice(-5).map((item) => <div key={item.id} className={`rounded-lg px-2 py-1 text-[10px] font-bold ${item.speaker === "driver" ? "bg-[#B8860B]/10" : "bg-[#F5F2EB]"}`}>{item.kind === "emoji" ? `${item.speaker === "rider" ? "الزبون" : "السائق"}: ${item.emoji}` : item.kind === "accept" ? `تأكيد الثمن · ${item.amount} MAD` : `عرض ${item.speaker === "rider" ? "الزبون" : "السائق"}: ${item.amount} MAD`}</div>)}</div><div className="my-3 rounded-xl bg-[#F5F2EB] px-3 py-2 text-xs font-black">{activeRide.riderConfirmed ? "الزبون وافق على الثمن 🤝" : "الثمن المقترح: " + (activeRide.currentFare ?? activeRide.fare) + " MAD"}</div><div className="flex gap-2"><input inputMode="numeric" type="number" min="1" value={offerText} onChange={(event) => setOfferText(event.target.value)} placeholder="عرض مضاد MAD" className="min-w-0 flex-1 rounded-xl border border-[#d9d2c3] bg-[#F5F2EB] px-3 text-sm font-bold outline-none focus:border-[#B8860B]"/><button onClick={sendDriverOffer} className="rounded-xl bg-[#111111] px-3 text-xs font-black text-white">إرسال</button><button onClick={acceptRiderOffer} className="rounded-xl bg-[#B8860B] px-3 text-xs font-black text-white">قبول الثمن</button></div></div></details>}
       <details className="group rounded-2xl border border-[#d9d2c3] bg-white p-4 shadow-sm"><summary className="flex cursor-pointer list-none items-center justify-between"><span className="font-black">الطلبات المحفوظة</span><span className="flex items-center gap-2"><span className="rounded-full bg-[#B8860B]/15 px-2.5 py-1 text-[10px] font-black">{rides.length}</span><ChevronDown size={17} className="text-[#8b6500] transition-transform group-open:rotate-180"/></span></summary><p className="mt-1 text-[10px] font-bold text-[#746b57]">محفوظة محلياً فهاد الجهاز</p><div className="mt-3">{rides.length === 0 ? <p className="rounded-xl bg-[#F5F2EB] px-3 py-3 text-center text-xs font-bold text-[#746b57]">ما كايناش طلبات محفوظة دابا</p> : <div className="space-y-2">{rides.map((ride) => <div key={ride.id} className="flex items-center gap-3 rounded-xl bg-[#F5F2EB] p-3"><div className="min-w-0 flex-1"><div className="truncate text-xs font-black">{ride.pickup.label} ← {ride.dropoff.label}</div><div className="mt-1 text-[10px] font-bold text-[#746b57]">{ride.distanceKm} كم · {ride.fare} MAD</div></div><button aria-label="حذف الرحلة المحفوظة" onClick={() => { setData((current) => ({ ...current, rides: (current.rides ?? []).filter((item) => item.id !== ride.id) })); if (driver.activeRideId === ride.id) updateDriver({ activeRideId: null }); setToast("تحيدات الرحلة من السجل"); }} className="grid h-9 w-9 place-items-center rounded-lg border border-red-200 bg-white text-red-700"><Trash2 size={16}/></button></div>)}</div>}</div></details>
       {driver.driverConfirmed && <div className="flex items-center justify-center gap-2 text-xs font-bold text-[#746b57]"><Check size={14} className="text-emerald-700"/>التفاوض كيتسجل محلياً</div>}
     </div>
