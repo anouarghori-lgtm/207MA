@@ -26,7 +26,7 @@ function distanceBetween(a: Point, b: Point) { const rad = (n: number) => (n * M
 function imageData(file: File) { return new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error("تعذر تحميل الصورة")); reader.onload = () => { const img = new Image(); img.onerror = () => reject(new Error("الصورة غير صالحة")); img.onload = () => { const canvas = document.createElement("canvas"); const scale = Math.min(1, 320 / Math.max(img.width, img.height)); canvas.width = img.width * scale; canvas.height = img.height * scale; canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height); resolve(canvas.toDataURL("image/jpeg", 0.76)); }; img.src = String(reader.result); }; reader.readAsDataURL(file); }); }
 const readStored = (): StoredData => { try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); return { ...saved, fares: { ...DEFAULT_FARES, ...saved.fares }, rides: Array.isArray(saved.rides) ? saved.rides : [], rider: { ...DEFAULT_RIDER, ...saved.rider } }; } catch { return { fares: DEFAULT_FARES, rides: [], rider: DEFAULT_RIDER }; } };
 
-const Index = () => {
+const Index = ({ onLogout }: { onLogout: () => void }) => {
   const [pickup, setPickup] = useState(initialPickup);
   const [dropoff, setDropoff] = useState(initialDropoff);
   const [tripType, setTripType] = useState<"oneway" | "roundtrip">("oneway");

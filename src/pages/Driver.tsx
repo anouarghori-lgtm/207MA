@@ -19,7 +19,7 @@ const readAppData = (): AppData => { try { return JSON.parse(localStorage.getIte
 const pickupPin = pin("#B8860B", "P");
 const dropPin = pin("#111111", "D");
 
-const Driver = () => {
+const Driver = ({ onLogout }: { onLogout: () => void }) => {
   const [data, setData] = useState<AppData>(readAppData);
   const driver = { ...defaultDriver, ...data.driver };
   const [toast, setToast] = useState("");
