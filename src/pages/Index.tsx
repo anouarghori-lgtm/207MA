@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MapContainer, Marker, TileLayer, useMapEvents, Polyline } from "react-leaflet";
 import L from "leaflet";
 import { ArrowDown, ArrowUp, Check, LocateFixed, MapPin, Navigation, ShieldCheck, UserRound, X } from "lucide-react";
+import { getProfile, upsertProfile, listRides, createRide, updateRide, subscribeRidesRealtime } from "@/lib/ridesService";
+const ADMIN_CONFIG_ID = "207ma-admin-config";
 import "leaflet/dist/leaflet.css";
 
 type Point = { lat: number; lng: number; label: string };
@@ -9,42 +11,99 @@ type FareConfig = { baseFare: number; perKm: number; minFare: number; roundTripM
 type RiderProfile = { fullName: string; phone: string; city: string; avatar: string };
 type Negotiation = { id: string; speaker: "rider" | "driver"; kind: "offer" | "accept" | "emoji"; amount?: number; emoji?: string; at: string };
 type Ride = { id: string; pickup: Point; dropoff: Point; distanceKm: number; fare: number; currentFare: number; agreedFare?: number; tripType: "oneway" | "roundtrip"; createdAt: string; status: "pending" | "negotiating" | "accepted" | "completed"; rider: RiderProfile; negotiationHistory: Negotiation[]; riderConfirmed?: boolean; driverConfirmed?: boolean };
-type StoredData = { fares: FareConfig; rides: Ride[]; rider?: RiderProfile; mapPickup?: Point; mapDropoff?: Point };
-const STORAGE_KEY = "207ma_app_v1";
 const DEFAULT_FARES: FareConfig = { baseFare: 25, perKm: 4.5, minFare: 15, roundTripMult: 1.8 };
 const DEFAULT_RIDER: RiderProfile = { fullName: "", phone: "", city: "طنجة", avatar: "" };
 const TANGIER: [number, number] = [35.7595, -5.834];
 const initialPickup: Point = { lat: 35.7595, lng: -5.834, label: "طنجة، وسط المدينة" };
 const initialDropoff: Point = { lat: 35.776, lng: -5.812, label: "طنجة، المحطة" };
 const EMOJIS = ["😅", "🤝", "😂", "💸", "😬", "😉"];
+const USER_ID_KEY = "207ma_user_id";
+
+function getUserId(): string {
+  let id = localStorage.getItem(USER_ID_KEY);
+  if (!id) {
+    id = crypto.randomUUID();
+    localStorage.setItem(USER_ID_KEY, id);
+  }
+  return id;
+}
 
 function makePin(color: string, glyph: string) { return L.divIcon({ className: "", html: `<div class="map-pin" style="--pin:${color}"><span>${glyph}</span></div>`, iconSize: [38, 46], iconAnchor: [19, 43] }); }
-function riderMapIcon(avatar: string, name: string) { const initials = name.trim().split(/\\s+/).slice(0, 2).map((part) => part[0] || "").join("").replace(/[&<>"']/g, ""); const photo = avatar.startsWith("data:image/") ? `<img src="${avatar}" style="width:100%;height:100%;object-fit:cover;border-radius:9999px"/>` : `<span style="font:bold 13px Arial;color:#111">${initials || "207"}</span>`; return L.divIcon({ className: "", html: `<div style="width:42px;height:42px;border:3px solid #B8860B;border-radius:9999px;background:#F5F2EB;display:grid;place-items:center;overflow:hidden;box-shadow:0 3px 12px #1115">${photo}</div>`, iconSize: [42, 42], iconAnchor: [21, 21] }); }
+function riderMapIcon(avatar: string, name: string) { const initials = name.trim().split(/\s+/).slice(0, 2).map((part) => part[0] || "").join("").replace(/[&<>"']/g, ""); const photo = avatar.startsWith("data:image/") ? `<img src="${avatar}" style="width:100%;height:100%;object-fit:cover;border-radius:9999px"/>` : `<span style="font:bold 13px Arial;color:#111">${initials || "207"}</span>`; return L.divIcon({ className: "", html: `<div style="width:42px;height:42px;border:3px solid #B8860B;border-radius:9999px;background:#F5F2EB;display:grid;place-items:center;overflow:hidden;box-shadow:0 3px 12px #1115">${photo}</div>`, iconSize: [42, 42], iconAnchor: [21, 21] }); }
 const pickupIcon = makePin("#B8860B", "P");
 const dropoffIcon = makePin("#111111", "D");
 function MapTapHandler({ onMapTap }: { onMapTap: (lat: number, lng: number) => void }) { useMapEvents({ click: (event) => onMapTap(event.latlng.lat, event.latlng.lng) }); return null; }
 function distanceBetween(a: Point, b: Point) { const rad = (n: number) => (n * Math.PI) / 180; const dLat = rad(b.lat - a.lat); const dLng = rad(b.lng - a.lng); const value = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2; return 6371 * 2 * Math.atan2(Math.sqrt(value), Math.sqrt(1 - value)); }
 function imageData(file: File) { return new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onerror = () => reject(new Error("تعذر تحميل الصورة")); reader.onload = () => { const img = new Image(); img.onerror = () => reject(new Error("الصورة غير صالحة")); img.onload = () => { const canvas = document.createElement("canvas"); const scale = Math.min(1, 320 / Math.max(img.width, img.height)); canvas.width = img.width * scale; canvas.height = img.height * scale; canvas.getContext("2d")?.drawImage(img, 0, 0, canvas.width, canvas.height); resolve(canvas.toDataURL("image/jpeg", 0.76)); }; img.src = String(reader.result); }; reader.readAsDataURL(file); }); }
-const readStored = (): StoredData => { try { const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); return { ...saved, fares: { ...DEFAULT_FARES, ...saved.fares }, rides: Array.isArray(saved.rides) ? saved.rides : [], rider: { ...DEFAULT_RIDER, ...saved.rider } }; } catch { return { fares: DEFAULT_FARES, rides: [], rider: DEFAULT_RIDER }; } };
 
 const Index = ({ onLogout }: { onLogout: () => void }) => {
-  const [pickup, setPickup] = useState(() => readStored().mapPickup || initialPickup);
-  const [dropoff, setDropoff] = useState(() => readStored().mapDropoff || initialDropoff);
+  const userId = useMemo(() => getUserId(), []);
+  const [pickup, setPickup] = useState<Point>(initialPickup);
+  const [dropoff, setDropoff] = useState<Point>(initialDropoff);
   const [tripType, setTripType] = useState<"oneway" | "roundtrip">("oneway");
   const [activePoint, setActivePoint] = useState<"pickup" | "dropoff">("pickup");
   const [notice, setNotice] = useState("");
   const [profileOpen, setProfileOpen] = useState(false);
   const [offerText, setOfferText] = useState("");
-  const [stored, setStored] = useState<StoredData>(readStored);
-  const rider = { ...DEFAULT_RIDER, ...stored.rider };
+  const [rider, setRider] = useState<RiderProfile>(DEFAULT_RIDER);
+  const [fares, setFares] = useState<FareConfig>(DEFAULT_FARES);
+  const [rides, setRides] = useState<Ride[]>([]);
+  const [loading, setLoading] = useState(true);
   const riderIcon = useMemo(() => riderMapIcon(rider.avatar, rider.fullName), [rider.avatar, rider.fullName]);
   const distanceKm = useMemo(() => distanceBetween(pickup, dropoff), [pickup, dropoff]);
-  const fare = useMemo(() => { const { baseFare, perKm, minFare, roundTripMult } = stored.fares; const base = Math.max(minFare, baseFare + distanceKm * perKm); return Math.round(base * (tripType === "roundtrip" ? roundTripMult : 1)); }, [distanceKm, stored.fares, tripType]);
-  const currentRide = stored.rides.find((ride) => ride.rider?.phone === rider.phone && ride.status !== "completed") ?? null;
-  useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(stored)); }, [stored]);
-  useEffect(() => { const sync = (event: StorageEvent) => { if (event.key === STORAGE_KEY) setStored(readStored()); }; window.addEventListener("storage", sync); return () => window.removeEventListener("storage", sync); }, []);
+  const fare = useMemo(() => { const base = Math.max(fares.minFare, fares.baseFare + distanceKm * fares.perKm); return Math.round(base * (tripType === "roundtrip" ? fares.roundTripMult : 1)); }, [distanceKm, fares, tripType]);
+  const currentRide = rides.find((ride) => ride.rider?.phone === rider.phone && ride.status !== "completed") ?? null;
+  const profileSaveTimer = useRef<number | null>(null);
+
+  const refreshRides = useCallback(async () => {
+    try {
+      const data = await listRides();
+      setRides((data as unknown as Ride[]).filter((ride) => ride.rider?.phone === rider.phone));
+    } catch { setRides([]); }
+  }, [rider.phone]);
+
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const [profile, adminConfig] = await Promise.all([
+          getProfile(userId),
+          getProfile(ADMIN_CONFIG_ID),
+        ]);
+        if (profile) {
+          setRider({ ...DEFAULT_RIDER, ...(profile as unknown as Partial<RiderProfile>) });
+        }
+        if (adminConfig?.fares) {
+          setFares({ ...DEFAULT_FARES, ...(adminConfig.fares as FareConfig) });
+        }
+      } catch { /* Profile not found yet */ }
+      setLoading(false);
+    };
+    void load();
+  }, [userId]);
+
+  useEffect(() => {
+    if (!loading) void refreshRides();
+  }, [loading, refreshRides]);
+
+  useEffect(() => {
+    const unsubscribe = subscribeRidesRealtime(() => { void refreshRides(); });
+    return unsubscribe;
+  }, [refreshRides]);
+
   useEffect(() => { if (!notice) return; const timer = window.setTimeout(() => setNotice(""), 3200); return () => window.clearTimeout(timer); }, [notice]);
-  const updateRider = (changes: Partial<RiderProfile>) => setStored((current) => ({ ...current, rider: { ...DEFAULT_RIDER, ...current.rider, ...changes } }));
+
+  useEffect(() => {
+    if (profileSaveTimer.current) window.clearTimeout(profileSaveTimer.current);
+    profileSaveTimer.current = window.setTimeout(() => {
+      if (rider.fullName.trim() || rider.phone.trim()) {
+        void upsertProfile({ id: userId, role: "rider", ...rider }).catch(() => undefined);
+      }
+    }, 600);
+    return () => { if (profileSaveTimer.current) window.clearTimeout(profileSaveTimer.current); };
+  }, [rider, userId]);
+
+  const updateRider = (changes: Partial<RiderProfile>) => setRider((current) => ({ ...DEFAULT_RIDER, ...current, ...changes }));
+
   const setMapPoint = async (lat: number, lng: number) => {
     const target = activePoint;
     const coordinates = `${lat.toFixed(4)}، ${lng.toFixed(4)}`;
@@ -60,20 +119,48 @@ const Index = ({ onLogout }: { onLogout: () => void }) => {
       const resolved = { ...point, label: `${placeName}${placeName.includes("طنجة") || placeName.includes("Tangier") ? "" : "، طنجة"}` };
       if (target === "pickup") setPickup((current) => current.lat === lat && current.lng === lng ? resolved : current);
       else setDropoff((current) => current.lat === lat && current.lng === lng ? resolved : current);
-      setStored((current) => ({ ...current, [target === "pickup" ? "mapPickup" : "mapDropoff"]: resolved }));
-    } catch {
-      setStored((current) => ({ ...current, [target === "pickup" ? "mapPickup" : "mapDropoff"]: point }));
-    }
+    } catch { /* Keep coordinate label */ }
   };
-  const requestRide = () => {
+
+  const requestRide = async () => {
     if (!rider.fullName.trim() || !rider.phone.trim()) { setProfileOpen(true); setNotice("كمّل الاسم الكامل ورقم الهاتف قبل طلب السيارة"); return; }
-    const ride: Ride = { id: crypto.randomUUID(), pickup, dropoff, distanceKm: Number(distanceKm.toFixed(1)), fare, currentFare: fare, tripType, createdAt: new Date().toISOString(), status: "pending", rider: { ...rider }, negotiationHistory: [] };
-    setStored((current) => ({ ...current, rides: [ride, ...current.rides] }));
-    setNotice("تسجّل طلبك — غادي يبان للسائق دابا");
+    const ride: Partial<Ride> = { pickup, dropoff, distanceKm: Number(distanceKm.toFixed(1)), fare, currentFare: fare, tripType, status: "pending", rider: { ...rider }, negotiationHistory: [] };
+    try {
+      await createRide(ride as Record<string, unknown>);
+      setNotice("تسجّل طلبك — غادي يبان للسائق دابا");
+      void refreshRides();
+    } catch { setNotice("تعذر إرسال الطلب — عاود المحاولة"); }
   };
-  const updateRide = (rideId: string, update: (ride: Ride) => Ride) => setStored((current) => ({ ...current, rides: current.rides.map((ride) => ride.id === rideId ? update(ride) : ride) }));
-  const riderOffer = () => { const amount = Number(offerText); if (!currentRide || !Number.isFinite(amount) || amount < 1) return; const entry: Negotiation = { id: crypto.randomUUID(), speaker: "rider", kind: "offer", amount, at: new Date().toISOString() }; updateRide(currentRide.id, (ride) => ({ ...ride, status: "negotiating", currentFare: amount, riderConfirmed: false, driverConfirmed: false, agreedFare: undefined, negotiationHistory: [...ride.negotiationHistory, entry] })); setOfferText(""); };
-  const acceptFare = () => { if (!currentRide) return; const entry: Negotiation = { id: crypto.randomUUID(), speaker: "rider", kind: "accept", amount: currentRide.currentFare, at: new Date().toISOString() }; updateRide(currentRide.id, (ride) => ({ ...ride, riderConfirmed: true, agreedFare: ride.driverConfirmed ? ride.currentFare : ride.agreedFare, status: ride.driverConfirmed ? "accepted" : ride.status, negotiationHistory: [...ride.negotiationHistory, entry] })); setNotice(currentRide.driverConfirmed ? "تأكد الثمن من الطرفين 🤝" : "تأكد الثمن ديالك — كنتسناو موافقة السائق"); };
+
+  const riderOffer = async () => {
+    const amount = Number(offerText);
+    if (!currentRide || !Number.isFinite(amount) || amount < 1) return;
+    const entry: Negotiation = { id: crypto.randomUUID(), speaker: "rider", kind: "offer", amount, at: new Date().toISOString() };
+    try {
+      await updateRide(currentRide.id, { status: "negotiating", currentFare: amount, riderConfirmed: false, driverConfirmed: false, agreedFare: null, negotiationHistory: [...(currentRide.negotiationHistory ?? []), entry] });
+      setOfferText("");
+      void refreshRides();
+    } catch { setNotice("تعذر إرسال العرض"); }
+  };
+
+  const acceptFare = async () => {
+    if (!currentRide) return;
+    const entry: Negotiation = { id: crypto.randomUUID(), speaker: "rider", kind: "accept", amount: currentRide.currentFare, at: new Date().toISOString() };
+    try {
+      await updateRide(currentRide.id, { riderConfirmed: true, agreedFare: currentRide.driverConfirmed ? currentRide.currentFare : currentRide.agreedFare, status: currentRide.driverConfirmed ? "accepted" : currentRide.status, negotiationHistory: [...(currentRide.negotiationHistory ?? []), entry] });
+      setNotice(currentRide.driverConfirmed ? "تأكد الثمن من الطرفين 🤝" : "تأكد الثمن ديالك — كنتسناو موافقة السائق");
+      void refreshRides();
+    } catch { setNotice("تعذر تأكيد الثمن"); }
+  };
+
+  const sendEmoji = async (emoji: string) => {
+    if (!currentRide) return;
+    const entry: Negotiation = { id: crypto.randomUUID(), speaker: "rider", kind: "emoji", emoji, at: new Date().toISOString() };
+    try {
+      await updateRide(currentRide.id, { negotiationHistory: [...(currentRide.negotiationHistory ?? []), entry] });
+      void refreshRides();
+    } catch { /* Silent */ }
+  };
 
   return <main dir="rtl" className="min-h-screen bg-[#F5F2EB] text-[#111111] font-sans">
     <header className="absolute inset-x-0 top-0 z-[500] flex h-[66px] items-center justify-between border-b-[3px] border-[#B8860B] bg-[#F5F2EB]/95 px-5 shadow-sm backdrop-blur-sm"><div className="flex items-center gap-2"><div className="grid h-9 w-9 place-items-center rounded-xl bg-[#B8860B] text-white"><Navigation size={20} strokeWidth={2.8}/></div><span className="text-[22px] font-black tracking-[0.08em]">207MA</span></div><div className="flex items-center gap-1.5 rounded-full border border-[#B8860B]/40 bg-white/70 px-3 py-1.5 text-xs font-bold"><span className="h-2 w-2 rounded-full bg-emerald-500"/>طنجة</div></header>
@@ -89,7 +176,7 @@ const Index = ({ onLogout }: { onLogout: () => void }) => {
         <div className="mb-3 flex items-center justify-between gap-3"><div className="flex rounded-xl border border-[#ded8ca] bg-white p-1"><button onClick={() => setTripType("oneway")} className={`rounded-lg px-3 py-2 text-xs font-extrabold transition ${tripType === "oneway" ? "bg-[#B8860B] text-white shadow-sm" : "text-[#756b55]"}`}>ذهاب فقط</button><button onClick={() => setTripType("roundtrip")} className={`rounded-lg px-3 py-2 text-xs font-extrabold transition ${tripType === "roundtrip" ? "bg-[#B8860B] text-white shadow-sm" : "text-[#756b55]"}`}>ذهاب وإياب</button></div><div className="text-left"><div className="text-[10px] font-bold text-[#776b50]">المسافة التقريبية</div><div className="text-sm font-black">{distanceKm.toFixed(1)} <span className="text-[11px]">كم</span></div></div></div>
         <div className="mb-3 flex items-center justify-between rounded-2xl bg-[#eae4d6] px-4 py-2.5"><div><div className="text-[10px] font-bold text-[#776b50]">الثمن التقديري</div><div className="text-xs font-bold">شامل {tripType === "roundtrip" ? "الذهاب والإياب" : "الذهاب"}</div></div><div className="flex items-baseline gap-1"><span className="text-2xl font-black text-[#8b6500]">{fare}</span><span className="text-xs font-extrabold">MAD</span></div></div>
         <button onClick={requestRide} className="flex w-full items-center justify-center gap-2 rounded-2xl border-2 border-[#9b7100] bg-[#B8860B] py-3.5 text-base font-black text-white shadow-[0_4px_0_#8b6500] transition active:translate-y-1 active:shadow-none"><Navigation size={18} fill="currentColor"/>اطلب سيارة دابا</button>
-        {currentRide && <div className="mt-3 rounded-xl border border-[#d9d2c3] bg-white p-2.5"><div className="flex items-center justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><div className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full border border-[#B8860B] bg-[#F5F2EB]">{currentRide.rider.avatar ? <img src={currentRide.rider.avatar} alt="صورة الزبون" className="h-full w-full object-cover"/> : <UserRound size={15}/>}</div><div className="min-w-0"><div className="truncate text-[10px] font-black">{currentRide.status === "accepted" ? "السائق قبل الرحلة" : currentRide.status === "negotiating" ? "تفاوض على الثمن" : "كنقلبو على سائق"}</div><div className="text-[10px] font-bold text-[#746b57]">الثمن الحالي: {currentRide.currentFare} MAD</div></div></div><button onClick={acceptFare} className="rounded-lg bg-[#B8860B] px-2.5 py-2 text-[10px] font-black text-white"><Check size={13} className="ml-1 inline"/>موافق</button></div><div className="mt-2 flex items-center gap-1">{EMOJIS.map((emoji) => <button key={emoji} onClick={() => { const entry: Negotiation = { id: crypto.randomUUID(), speaker: "rider", kind: "emoji", emoji, at: new Date().toISOString() }; updateRide(currentRide.id, (ride) => ({ ...ride, negotiationHistory: [...ride.negotiationHistory, entry] })); }} className="grid h-8 w-8 place-items-center rounded-lg bg-[#F5F2EB] text-base">{emoji}</button>)}<input value={offerText} onChange={(event) => setOfferText(event.target.value)} type="number" min="1" placeholder="عرض مضاد MAD" className="min-w-0 flex-1 rounded-lg border border-[#ded8ca] bg-[#F5F2EB] px-2 py-2 text-[10px] font-bold"/><button onClick={riderOffer} className="rounded-lg bg-[#111111] px-2.5 py-2 text-[10px] font-black text-white">عرض</button></div></div>}
+        {currentRide && <div className="mt-3 rounded-xl border border-[#d9d2c3] bg-white p-2.5"><div className="flex items-center justify-between gap-2"><div className="flex min-w-0 items-center gap-2"><div className="grid h-8 w-8 shrink-0 place-items-center overflow-hidden rounded-full border border-[#B8860B] bg-[#F5F2EB]">{currentRide.rider.avatar ? <img src={currentRide.rider.avatar} alt="صورة الزبون" className="h-full w-full object-cover"/> : <UserRound size={15}/>}</div><div className="min-w-0"><div className="truncate text-[10px] font-black">{currentRide.status === "accepted" ? "السائق قبل الرحلة" : currentRide.status === "negotiating" ? "تفاوض على الثمن" : "كنقلبو على سائق"}</div><div className="text-[10px] font-bold text-[#746b57]">الثمن الحالي: {currentRide.currentFare} MAD</div></div></div><button onClick={acceptFare} className="rounded-lg bg-[#B8860B] px-2.5 py-2 text-[10px] font-black text-white"><Check size={13} className="ml-1 inline"/>موافق</button></div><div className="mt-2 flex items-center gap-1">{EMOJIS.map((emoji) => <button key={emoji} onClick={() => void sendEmoji(emoji)} className="grid h-8 w-8 place-items-center rounded-lg bg-[#F5F2EB] text-base">{emoji}</button>)}<input value={offerText} onChange={(event) => setOfferText(event.target.value)} type="number" min="1" placeholder="عرض مضاد MAD" className="min-w-0 flex-1 rounded-lg border border-[#ded8ca] bg-[#F5F2EB] px-2 py-2 text-[10px] font-bold"/><button onClick={riderOffer} className="rounded-lg bg-[#111111] px-2.5 py-2 text-[10px] font-black text-white">عرض</button></div></div>}
       </section>
       {notice && <div role="status" className="absolute bottom-[420px] left-1/2 z-[700] w-[calc(100%-32px)] max-w-sm -translate-x-1/2 rounded-2xl border border-[#B8860B] bg-[#111111] px-4 py-3 text-center text-sm font-bold text-white shadow-xl sm:bottom-[430px]">{notice}</div>}
     </section>
