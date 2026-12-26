@@ -2,6 +2,17 @@ import supabase, { upload207maFile, SUPABASE_BUCKET } from './supabase';
 
 export { supabase, upload207maFile, SUPABASE_BUCKET };
 
+export interface RideRecord {
+  id?: string;
+  driver_id?: string | null;
+  passenger_id?: string | null;
+  status?: string;
+  pickup_location?: string;
+  dropoff_location?: string;
+  created_at?: string;
+  [key: string]: unknown;
+}
+
 export async function upsertProfile(profile: Record<string, unknown>) {
   const { data, error } = await supabase
     .from('profiles')
@@ -61,6 +72,51 @@ export async function listDriverProfiles() {
     .order('created_at', { ascending: false });
   if (error) throw error;
   return data ?? [];
+}
+
+export async function listRides() {
+  const { data, error } = await supabase
+    .from('rides')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function createRide(ride: Record<string, unknown>) {
+  const { data, error } = await supabase
+    .from('rides')
+    .insert(ride)
+    .select()
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+export async function updateRide(rideId: string, updates: Record<string, unknown>) {
+  const { data, error } = await supabase
+    .from('rides')
+    .update(updates)
+    .eq('id', rideId)
+    .select()
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+export function subscribeRidesRealtime(onChange: (payload: unknown) => void) {
+  const channel = supabase
+    .channel('rides-realtime')
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'rides' },
+      (payload) => onChange(payload)
+    )
+    .subscribe();
+
+  return () => {
+    supabase.removeChannel(channel);
+  };
 }
 
 export async function getAdminConfig() {
