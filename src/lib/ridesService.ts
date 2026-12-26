@@ -7,7 +7,7 @@ export async function upsertProfile(profile: Record<string, unknown>) {
     .from('profiles')
     .upsert(profile, { onConflict: 'id' })
     .select()
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return data;
 }
@@ -38,7 +38,7 @@ export async function uploadDriverDocument(
       storage_path: path,
     })
     .select()
-    .single();
+    .maybeSingle();
   if (error) throw error;
   return data;
 }
