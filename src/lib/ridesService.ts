@@ -2,16 +2,19 @@ import supabase, { upload207maFile, SUPABASE_BUCKET } from './supabase';
 
 export { supabase, upload207maFile, SUPABASE_BUCKET };
 
-export interface RideRecord {
-  id?: string;
+export interface Ride {
+  id: string;
   driver_id?: string | null;
   passenger_id?: string | null;
   status?: string;
   pickup_location?: string;
   dropoff_location?: string;
+  price?: number | null;
   created_at?: string;
   [key: string]: unknown;
 }
+
+export type RideRecord = Ride;
 
 export async function upsertProfile(profile: Record<string, unknown>) {
   const { data, error } = await supabase
@@ -33,12 +36,21 @@ export async function getProfile(userId: string) {
   return data;
 }
 
+export async function listProfiles() {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+  return data ?? [];
+}
+
 export async function uploadDriverDocument(
   driverId: string,
   docType: string,
   file: File
 ) {
-  const path = 'drivers/' + driverId + '/' + docType + '-' + Date.now() + '-' + file.name;
+  const path = `drivers/${driverId}/${docType}-${Date.now()}-${file.name}`;
   const publicUrl = await upload207maFile(path, file);
   const { data, error } = await supabase
     .from('driver_documents')
@@ -80,7 +92,17 @@ export async function listRides() {
     .select('*')
     .order('created_at', { ascending: false });
   if (error) throw error;
-  return data ?? [];
+  return (data ?? []) as Ride[];
+}
+
+export async function getRide(rideId: string) {
+  const { data, error } = await supabase
+    .from('rides')
+    .select('*')
+    .eq('id', rideId)
+    .maybeSingle();
+  if (error) throw error;
+  return data as Ride | null;
 }
 
 export async function createRide(ride: Record<string, unknown>) {
@@ -90,7 +112,7 @@ export async function createRide(ride: Record<string, unknown>) {
     .select()
     .maybeSingle();
   if (error) throw error;
-  return data;
+  return data as Ride | null;
 }
 
 export async function updateRide(rideId: string, updates: Record<string, unknown>) {
@@ -101,7 +123,15 @@ export async function updateRide(rideId: string, updates: Record<string, unknown
     .select()
     .maybeSingle();
   if (error) throw error;
-  return data;
+  return data as Ride | null;
+}
+
+export async function deleteRide(rideId: string) {
+  const { error } = await supabase
+    .from('rides')
+    .delete()
+    .eq('id', rideId);
+  if (error) throw error;
 }
 
 export function subscribeRidesRealtime(onChange: (payload: unknown) => void) {
